@@ -342,6 +342,21 @@ this project and nothing else. Never swap in a classic token: one of those
 carries the whole account. A red run means deploy the repo's version, or
 commit what is live, whichever is right.
 
+**The household apps' public writes are bounded** (29 November 2026,
+`packages/shared/supabase/household_volume_guard.sql`, tested by
+`tooling/test-household-volume.sh` on every pull request; foundation item
+SI-03, option A). On the Free plan a full database goes read-only for every
+app in this project, Cre-Grow and Pocket Arcade included, and the device-token
+RPCs could otherwise add rows without limit. For calls made through the API
+as `anon` or `authenticated` only, the guard refuses (plain message, `P0001`):
+a row over its table's size; more than a set number of new rows per table in
+any 10 minutes, site-wide; and new rows once the guarded tables together pass
+75 MB (about 2.7 MB on 29 November 2026). The syncs (`service_role`), pg_cron
+and migrations are never limited, and an upsert that only updates a row is not
+counted. **A new table that a public RPC writes goes into
+`household_guarded_tables()`, the `.down.sql` list and the test's count,** or
+it is unbounded again.
+
 **A new table needs its grants in the same migration that creates it.**
 Since 24 November 2026 (`packages/shared/supabase/default_privileges.sql`,
 tested by `tooling/test-default-privileges.sh`) a table that `postgres`
