@@ -95,6 +95,7 @@ refused "a signed-in user inserts directly" "$(as authenticated "insert into pub
 # The apps' real write paths: security definer RPCs called as a visitor, exactly as the apps call them.
 rpc "Meal Prep: tick an item (RPC)" "public.mealprep_tick('k1', 'Milk', true)" "mealprep_ticks where item_key = 'k1'" 1
 rpc "Meal Prep: cook list add (RPC)" "public.mealprep_cook_add('r1', 4)" "mealprep_cook_list" 1
+rpc "Meal Prep: add your own shopping item (RPC)" "public.mealprep_extra_add('Coffee')" "mealprep_ticks where custom and label = 'Coffee'" 1
 rpc "Meal Prep: push register (RPC)" "public.mealprep_push_register('https://push.example/1', 'p', 'a', 'device-meal-0001')" "mealprep_push_subs" 1
 rpc "Marvel Watch: mark watched (RPC)" "public.marvel_set_watched('device-marvel-01', 'movie/1', true)" "marvel_watched" 1
 rpc "Marvel Watch: push register (RPC)" "public.marvel_push_register('https://push.example/2', 'p', 'a', 'device-marvel-01')" "marvel_push_subs" 1
