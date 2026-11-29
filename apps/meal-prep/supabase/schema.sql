@@ -211,7 +211,8 @@ returns text language plpgsql security definer set search_path = public as $$
 declare v_key text;
 begin
   if coalesce(btrim(p_label), '') = '' then return null; end if;
-  v_key := 'x-' || encode(gen_random_bytes(6), 'hex');
+  -- pgcrypto lives in the extensions schema, which search_path = public doesn't reach (fixed 29 Nov 2026).
+  v_key := 'x-' || encode(extensions.gen_random_bytes(6), 'hex');
   insert into mealprep_ticks (item_key, label, checked, custom)
   values (v_key, btrim(p_label), false, true);
   return v_key;
