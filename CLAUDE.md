@@ -336,7 +336,10 @@ drift, the file is the one that is wrong.
 For edge functions, drift is checked rather than trusted:
 `.github/workflows/functions-drift.yml` downloads every deployed function each
 Monday, and after any push to `main` that touches one, and fails on a file that
-differs, a function on only one side, or `verify_jwt` switched on. It reads
+differs, a function on only one side, or `verify_jwt` switched on. Functions
+another repository deploys here (Pocket Arcade's `rollout-submit`) are listed
+in `OTHER_REPOS` in `tooling/functions-drift.sh` and skipped; add any new one
+there, or every Monday run fails. It reads
 through `SUPABASE_DRIFT_TOKEN`, a scoped token with Edge Functions: Read on
 this project and nothing else. Never swap in a classic token: one of those
 carries the whole account. A red run means deploy the repo's version, or
