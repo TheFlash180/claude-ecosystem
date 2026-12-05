@@ -8,7 +8,8 @@
 # dashboard. Before this, the only check was comparing them by hand before a
 # deploy. Fails, and says which, when:
 #   - a function in the repo is not deployed, or its deployed files differ;
-#   - a deployed function is not in the repo (other than RETIRED below);
+#   - a deployed function is not in the repo (other than RETIRED and
+#     OTHER_REPOS below);
 #   - a function has verify_jwt switched on. None of the callers sends a
 #     JWT (pg_cron, the Price Watch app's search, a calendar subscription),
 #     so every call would get 401.
@@ -28,6 +29,13 @@ CLI="${SUPABASE_CLI:-npx -y supabase@2.120.0}"
 # probe (8-11 November 2026), retired on 24 November 2026.
 RETIRED=(sync-frontrow notify-frontrow probe-retailers probe-amazon)
 
+# Deployed to this shared project from another repository, whose copy of
+# record lives there, so this repo neither holds nor compares them. Their
+# verify_jwt is still checked. Pocket Arcade (TheFlash180/pocket-arcade):
+# rollout-submit, Rollout's board check (supabase/functions/rollout-submit),
+# since 27 November 2026.
+OTHER_REPOS=(rollout-submit)
+
 root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -46,7 +54,7 @@ while read -r slug jwt; do
   if [ "$jwt" != "false" ]; then
     problem "$slug has verify_jwt=$jwt; its callers send no JWT, so every call would get 401"
   fi
-  if ! grep -qx "$slug" "$tmp/repo" && [[ ! " ${RETIRED[*]} " == *" $slug "* ]]; then
+  if ! grep -qx "$slug" "$tmp/repo" && [[ ! " ${RETIRED[*]} ${OTHER_REPOS[*]} " == *" $slug "* ]]; then
     problem "$slug is deployed but not in the repo: commit it under apps/<app>/supabase/functions/, or delete it"
   fi
 done < "$tmp/deployed"
