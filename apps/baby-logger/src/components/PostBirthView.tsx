@@ -13,6 +13,12 @@ import NappyForm from './NappyForm';
 import WeightForm from './WeightForm';
 import Settings from './Settings';
 import EditEventSheet from './EditEventSheet';
+import FeedTimer, { TimerBar } from './FeedTimer';
+import GuidePanel from './GuidePanel';
+import GuideSheet from './GuideSheet';
+import { loadTimer, saveTimer, startTimer, TIMER_EVENT, type Side, type TimerState } from '../lib/feedTimer';
+import { dayOfLife, nextFeed, onTrack, weightCheck } from '../lib/guidance';
+import { newId } from '../lib/eventQueue';
 import { suggestedFeedType } from '../lib/feedSummary';
 import { groupByDay } from '../lib/days';
 import { babyAge } from '../lib/eventEdit';
@@ -32,7 +38,7 @@ interface Props {
   onSignOut: () => void;
 }
 
-type Modal = 'feed' | 'sleep' | 'nappy' | 'weight' | 'growth' | 'settings' | null;
+type Modal = 'feed' | 'sleep' | 'nappy' | 'weight' | 'growth' | 'settings' | 'timer' | 'guide' | null;
 
 const PAGE_SIZE = 50;
 
@@ -56,6 +62,19 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
   const [editing, setEditing] = useState<TimelineEvent | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [timer, setTimer] = useState<TimerState | null>(() => loadTimer());
+
+  // The timer lives in localStorage; follow it whoever changes it (this view,
+  // the timer sheet, or another tab of the app).
+  useEffect(() => {
+    const sync = () => setTimer(loadTimer());
+    window.addEventListener(TIMER_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(TIMER_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 30000);
@@ -189,7 +208,13 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
   }
 
   function handleQuickTap(type: 'feed' | 'sleep' | 'nappy' | 'weight') {
-    setModal(type);
+    // A feed is already being timed: Feed opens the timer, not a second feed.
+    setModal(type === 'feed' && timer ? 'timer' : type);
+  }
+
+  function handleStartTimer(side: Side) {
+    saveTimer(startTimer(newId(), side, Date.now()));
+    setModal('timer');
   }
 
   function handleFormDone(logged?: Logged) {
@@ -246,7 +271,21 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
 
   const timeline = buildTimeline();
   const groups = groupByDay(timeline, dayKey(new Date(now)), incompleteThrough());
-  const age = babyAge(baby.birth_date, localIsoToday());
+  const todayKey = localIsoToday();
+  const age = babyAge(baby.birth_date, todayKey);
+  const day = dayOfLife(baby.birth_date, todayKey);
+  let loggingSince: number | null = null;
+  for (const t of [
+    ...feeds.map((f) => f.started_at), ...nappies.map((n) => n.logged_at), ...sleeps.map((x) => x.started_at),
+  ]) {
+    const ms = Date.parse(t);
+    if (!Number.isNaN(ms) && (loggingSince === null || ms < loggingSince)) loggingSince = ms;
+  }
+  const track = day !== null ? onTrack(feeds, nappies, day, loggingSince, now) : null;
+  const next = nextFeed(feeds, day, now);
+  const weight = weightCheck(baby.birth_weight_g, baby.birth_date, weights);
+  const suggested = suggestedFeedType(feeds);
+  const suggestedSide: Side = suggested === 'breast_right' ? 'right' : 'left';
   const totalEvents = feeds.length + sleeps.length + nappies.length + weights.length;
   const hasMore = totalEvents >= PAGE_SIZE * timelinePage;
 
@@ -267,6 +306,9 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
 
       <div style={styles.content}>
         <SummaryCards feeds={feeds} sleeps={sleeps} nappies={nappies} />
+        {(track || next || weight) && (
+          <GuidePanel track={track} next={next} weight={weight} now={now} onOpenGuide={() => setModal('guide')} />
+        )}
         <Timeline
           groups={groups}
           profiles={profiles}
@@ -278,7 +320,7 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
       </div>
 
       {toast && (
-        <div style={styles.toast} role="status">
+        <div style={{ ...styles.toast, ...(timer ? { bottom: 'calc(152px + env(safe-area-inset-bottom))' } : {}) }} role="status">
           <span>{toast.text}</span>
           {toast.undo && (
             <button type="button" onClick={() => void runUndo()} style={styles.toastBtn}>Undo</button>
@@ -286,7 +328,32 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
         </div>
       )}
 
-      <QuickLog activeSleep={!!activeSleep} onTap={handleQuickTap} />
+      <QuickLog
+        activeSleep={!!activeSleep}
+        onTap={handleQuickTap}
+        above={timer && modal !== 'timer' ? <TimerBar timer={timer} onOpen={() => setModal('timer')} /> : null}
+      />
+
+      {modal === 'timer' && (
+        <FeedTimer
+          babyId={baby.id}
+          userId={userId}
+          timer={timer}
+          suggestedSide={suggestedSide}
+          onClose={() => setModal(null)}
+          onSaved={handleFormDone}
+        />
+      )}
+      {modal === 'guide' && baby.birth_date && day !== null && (
+        <GuideSheet
+          name={baby.name}
+          birthDate={baby.birth_date}
+          day={day}
+          todayKey={todayKey}
+          weight={weight}
+          onClose={() => setModal(null)}
+        />
+      )}
 
       {editing && (
         <EditEventSheet
@@ -303,8 +370,9 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
         <FeedForm
           babyId={baby.id}
           userId={userId}
-          defaultType={suggestedFeedType(feeds)}
+          defaultType={suggested}
           onDone={handleFormDone}
+          onStartTimer={handleStartTimer}
         />
       )}
       {modal === 'sleep' && (

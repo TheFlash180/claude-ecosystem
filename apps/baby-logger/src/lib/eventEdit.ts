@@ -38,7 +38,7 @@ export function feedDetails(
   type: FeedType | string, durationText: string, amountText: string,
 ): Parsed<{ duration_minutes: number | null; amount_ml: number | null }> {
   if (isBreast(type)) {
-    const d = parseWhole(durationText, 1, 120, 'minutes', true);
+    const d = parseWhole(durationText, 1, 180, 'minutes', true);
     return d.ok ? { ok: true, value: { duration_minutes: d.value, amount_ml: null } } : d;
   }
   if (type === 'bottle') {
