@@ -1,12 +1,16 @@
 import React, { useState } from 'react';
-import { saveEvent } from '../lib/eventQueue';
+import { newId, saveEvent } from '../lib/eventQueue';
+import { feedDetails } from '../lib/eventEdit';
+import { resolveWhen, timeProblem, type When } from '../lib/eventTime';
+import type { Logged } from '../types';
+import WhenPicker from './WhenPicker';
 
 interface Props {
   babyId: string;
   userId: string;
   /** Opens on this type — the other side after a breast feed. */
   defaultType?: string;
-  onDone: () => void;
+  onDone: (logged?: Logged) => void;
 }
 
 const feedTypes = [
@@ -20,34 +24,41 @@ export default function FeedForm({ babyId, userId, defaultType = 'bottle', onDon
   const [feedType, setFeedType] = useState<string>(defaultType);
   const [duration, setDuration] = useState('');
   const [amount, setAmount] = useState('');
+  const [when, setWhen] = useState<When>({ kind: 'now' });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   async function handleSave() {
-    setSaving(true);
     setError('');
+    const details = feedDetails(feedType, duration, amount);
+    if (!details.ok) { setError(details.error); return; }
     // Explicit timestamp: a queued offline event must keep its real time,
     // not the DB default at flush time.
+    const startedAt = resolveWhen(when);
+    const problem = timeProblem(startedAt);
+    if (problem || !startedAt) { setError(problem ?? 'Choose a time.'); return; }
+    setSaving(true);
+    const id = newId();
     const result = await saveEvent('feed_events', {
+      id,
       baby_id: babyId,
       logged_by: userId,
       feed_type: feedType,
-      duration_minutes: duration ? parseInt(duration) : null,
-      amount_ml: amount ? parseInt(amount) : null,
-      started_at: new Date().toISOString(),
+      ...details.value,
+      started_at: startedAt,
     });
     setSaving(false);
     if (result === 'error') {
       setError("Couldn't save — check your connection and try again.");
       return;
     }
-    onDone();
+    onDone({ table: 'feed_events', id, label: 'Feed logged' });
   }
 
   const isBreast = feedType === 'breast_left' || feedType === 'breast_right';
 
   return (
-    <div style={styles.overlay} onClick={onDone}>
+    <div style={styles.overlay} onClick={() => onDone()}>
       <div style={styles.sheet} onClick={(e) => e.stopPropagation()}>
         <h3 style={styles.title}>Log Feed</h3>
 
@@ -88,10 +99,12 @@ export default function FeedForm({ babyId, userId, defaultType = 'bottle', onDon
           />
         )}
 
+        <WhenPicker value={when} onChange={setWhen} color="var(--accent-secondary)" label="Started" />
+
         {error && <div style={styles.error}>{error}</div>}
 
         <div style={styles.actions}>
-          <button onClick={onDone} style={styles.cancelBtn}>Cancel</button>
+          <button onClick={() => onDone()} style={styles.cancelBtn}>Cancel</button>
           <button onClick={handleSave} disabled={saving} style={styles.saveBtn}>
             {saving ? '...' : 'Save'}
           </button>
@@ -159,7 +172,7 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: 'var(--radius)',
     padding: '10px 14px',
     color: 'var(--text)',
-    fontSize: '0.95rem',
+    fontSize: 16, // iOS zooms into anything smaller
     fontFamily: 'var(--font-body)',
     outline: 'none',
     marginBottom: 12,

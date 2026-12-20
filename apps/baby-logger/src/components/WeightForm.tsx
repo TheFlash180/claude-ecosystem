@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
-import { saveEvent } from '../lib/eventQueue';
+import { newId, saveEvent } from '../lib/eventQueue';
 import { localIsoToday } from '../lib/dates';
+import { parseWeight } from '../lib/eventEdit';
+import type { Logged } from '../types';
 
 interface Props {
   babyId: string;
   userId: string;
-  onDone: () => void;
+  onDone: (logged?: Logged) => void;
 }
 
 export default function WeightForm({ babyId, userId, onDone }: Props) {
@@ -16,12 +18,18 @@ export default function WeightForm({ babyId, userId, onDone }: Props) {
 
   async function handleSave() {
     if (!weight) return;
-    setSaving(true);
     setError('');
+    const grams = parseWeight(weight);
+    if (!grams.ok) { setError(grams.error); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { setError('Choose the date it was measured.'); return; }
+    if (date > localIsoToday()) { setError("That date hasn't happened yet."); return; }
+    setSaving(true);
+    const id = newId();
     const result = await saveEvent('weight_events', {
+      id,
       baby_id: babyId,
       logged_by: userId,
-      weight_g: parseInt(weight),
+      weight_g: grams.value,
       measured_at: date,
     });
     setSaving(false);
@@ -29,11 +37,11 @@ export default function WeightForm({ babyId, userId, onDone }: Props) {
       setError("Couldn't save — check your connection and try again.");
       return;
     }
-    onDone();
+    onDone({ table: 'weight_events', id, label: 'Weight logged' });
   }
 
   return (
-    <div style={styles.overlay} onClick={onDone}>
+    <div style={styles.overlay} onClick={() => onDone()}>
       <div style={styles.sheet} onClick={(e) => e.stopPropagation()}>
         <h3 style={styles.title}>Log Weight</h3>
 
@@ -49,6 +57,7 @@ export default function WeightForm({ babyId, userId, onDone }: Props) {
         <input
           type="date"
           value={date}
+          max={localIsoToday()}
           onChange={(e) => setDate(e.target.value)}
           style={styles.input}
         />
@@ -56,7 +65,7 @@ export default function WeightForm({ babyId, userId, onDone }: Props) {
         {error && <div style={styles.error}>{error}</div>}
 
         <div style={styles.actions}>
-          <button onClick={onDone} style={styles.cancelBtn}>Cancel</button>
+          <button onClick={() => onDone()} style={styles.cancelBtn}>Cancel</button>
           <button onClick={handleSave} disabled={saving || !weight} style={styles.saveBtn}>
             {saving ? '...' : 'Save'}
           </button>
@@ -98,7 +107,7 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: 'var(--radius)',
     padding: '10px 14px',
     color: 'var(--text)',
-    fontSize: '0.95rem',
+    fontSize: 16, // iOS zooms into anything smaller
     fontFamily: 'var(--font-body)',
     outline: 'none',
     marginBottom: 10,

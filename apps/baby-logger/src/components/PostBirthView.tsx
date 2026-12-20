@@ -1,7 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
-import { mergePending, QUEUE_EVENT } from '../lib/eventQueue';
-import type { Baby, UserProfile, FeedEvent, SleepEvent, NappyEvent, WeightEvent, TimelineEvent } from '../types';
+import { mergePending, QUEUE_EVENT, restoreEvent, saveDelete } from '../lib/eventQueue';
+import type {
+  Baby, UserProfile, FeedEvent, SleepEvent, NappyEvent, WeightEvent, TimelineEvent, EventTable, Logged,
+} from '../types';
 import QuickLog from './QuickLog';
 import Timeline from './Timeline';
 import SummaryCards from './SummaryCards';
@@ -10,7 +12,12 @@ import SleepToggle from './SleepToggle';
 import NappyForm from './NappyForm';
 import WeightForm from './WeightForm';
 import Settings from './Settings';
+import EditEventSheet from './EditEventSheet';
 import { suggestedFeedType } from '../lib/feedSummary';
+import { groupByDay } from '../lib/days';
+import { babyAge } from '../lib/eventEdit';
+import { dayKey } from '../lib/eventTime';
+import { localIsoToday } from '../lib/dates';
 
 // recharts is about half of this app's JavaScript and only the growth chart
 // uses it. Loading it on demand keeps it off the 3am cold start; the service
@@ -29,6 +36,15 @@ type Modal = 'feed' | 'sleep' | 'nappy' | 'weight' | 'growth' | 'settings' | nul
 
 const PAGE_SIZE = 50;
 
+/** How long "Feed logged · Undo" stays up. Long enough to notice a mis-tap
+ *  with a baby in the other arm, short enough not to sit over the buttons. */
+const TOAST_MS = 7000;
+
+interface Toast {
+  text: string;
+  undo?: () => Promise<void>;
+}
+
 export default function PostBirthView({ baby, displayName, userId, onBabyUpdate, onSignOut }: Props) {
   const [feeds, setFeeds] = useState<FeedEvent[]>([]);
   const [sleeps, setSleeps] = useState<SleepEvent[]>([]);
@@ -37,6 +53,20 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [modal, setModal] = useState<Modal>(null);
   const [timelinePage, setTimelinePage] = useState(1);
+  const [editing, setEditing] = useState<TimelineEvent | null>(null);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), TOAST_MS);
+    return () => clearTimeout(t);
+  }, [toast]);
 
   const activeSleep = sleeps.find((s) => !s.ended_at) ?? null;
 
@@ -92,6 +122,13 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
         { event: '*', schema: 'public', table, filter: `baby_id=eq.${baby.id}` },
         reload,
       );
+      // Realtime cannot filter DELETE events (a deleted row arrives with its
+      // id only, so there is no baby_id to match), and a filtered '*'
+      // subscription never receives them. Without this, a feed removed on
+      // one phone stayed on the other until the app was reopened. Only the
+      // household's own baby is in these tables, so nothing is lost by not
+      // filtering; it only triggers a reload, which goes through RLS.
+      channel.on('postgres_changes', { event: 'DELETE', schema: 'public', table }, reload);
     }
     channel.subscribe();
 
@@ -124,36 +161,76 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
   }, [loadData]);
 
   function buildTimeline(): TimelineEvent[] {
-    const all: TimelineEvent[] = [
+    return [
       ...feeds.map((d): TimelineEvent => ({ type: 'feed', data: d })),
       ...sleeps.map((d): TimelineEvent => ({ type: 'sleep', data: d })),
       ...nappies.map((d): TimelineEvent => ({ type: 'nappy', data: d })),
       ...weights.map((d): TimelineEvent => ({ type: 'weight', data: d })),
     ];
-    all.sort((a, b) => {
-      const ta = getEventTimestamp(a);
-      const tb = getEventTimestamp(b);
-      return tb.localeCompare(ta);
-    });
-    return all;
   }
 
-  function getEventTimestamp(e: TimelineEvent): string {
-    switch (e.type) {
-      case 'feed': return e.data.started_at;
-      case 'sleep': return e.data.started_at;
-      case 'nappy': return e.data.logged_at;
-      case 'weight': return e.data.created_at;
-    }
+  /** The latest day a capped query may have cut short: a table that came
+   *  back full may have more rows on that day on the next page, so its day
+   *  total would undercount. */
+  function incompleteThrough(): string | null {
+    const cap = PAGE_SIZE * timelinePage;
+    const oldest: string[] = [];
+    const add = (times: string[]) => {
+      if (times.length < cap) return;
+      let min = times[0];
+      for (const t of times) if (Date.parse(t) < Date.parse(min)) min = t;
+      oldest.push(dayKey(min));
+    };
+    add(feeds.map((f) => f.started_at));
+    add(sleeps.map((x) => x.started_at));
+    add(nappies.map((n) => n.logged_at));
+    add(weights.map((w) => w.created_at));
+    return oldest.length ? oldest.sort().reverse()[0] : null;
   }
 
   function handleQuickTap(type: 'feed' | 'sleep' | 'nappy' | 'weight') {
     setModal(type);
   }
 
-  function handleFormDone() {
+  function handleFormDone(logged?: Logged) {
     setModal(null);
     loadData();
+    if (logged) {
+      setToast({
+        text: logged.label,
+        undo: async () => {
+          const r = await saveDelete(logged.table, logged.id);
+          setToast({ text: r === 'error' ? "Couldn't undo — tap the entry to delete it." : 'Removed' });
+          loadData();
+        },
+      });
+    }
+  }
+
+  function handleEdited() {
+    setEditing(null);
+    loadData();
+    setToast({ text: 'Saved' });
+  }
+
+  function handleDeleted(table: EventTable, row: Record<string, unknown>, label: string) {
+    setEditing(null);
+    loadData();
+    setToast({
+      text: label,
+      undo: async () => {
+        const r = await restoreEvent(table, row);
+        setToast({ text: r === 'error' ? "Couldn't put it back — log it again." : 'Put back' });
+        loadData();
+      },
+    });
+  }
+
+  async function runUndo() {
+    const undo = toast?.undo;
+    if (!undo) return;
+    setToast(null);
+    await undo();
   }
 
   if (modal === 'settings') {
@@ -168,15 +245,20 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
   }
 
   const timeline = buildTimeline();
+  const groups = groupByDay(timeline, dayKey(new Date(now)), incompleteThrough());
+  const age = babyAge(baby.birth_date, localIsoToday());
   const totalEvents = feeds.length + sleeps.length + nappies.length + weights.length;
   const hasMore = totalEvents >= PAGE_SIZE * timelinePage;
 
   return (
     <div style={styles.container}>
       <header style={styles.header}>
-        <span style={styles.headerTitle}>
-          {baby.name ?? 'Baby Logger'}
-        </span>
+        <div style={{ display: 'flex', flexDirection: 'column' }}>
+          <span style={styles.headerTitle}>
+            {baby.name ?? 'Baby Logger'}
+          </span>
+          {age && <span style={styles.age}>{age}</span>}
+        </div>
         <div style={{ display: 'flex', gap: 8 }}>
           <button onClick={() => setModal('growth')} style={styles.headerBtn}>Growth</button>
           <button onClick={() => setModal('settings')} style={styles.headerBtn}>Settings</button>
@@ -186,14 +268,36 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
       <div style={styles.content}>
         <SummaryCards feeds={feeds} sleeps={sleeps} nappies={nappies} />
         <Timeline
-          events={timeline}
+          groups={groups}
           profiles={profiles}
           hasMore={hasMore}
+          now={now}
           onLoadMore={() => setTimelinePage((p) => p + 1)}
+          onSelect={(e) => { setToast(null); setEditing(e); }}
         />
       </div>
 
+      {toast && (
+        <div style={styles.toast} role="status">
+          <span>{toast.text}</span>
+          {toast.undo && (
+            <button type="button" onClick={() => void runUndo()} style={styles.toastBtn}>Undo</button>
+          )}
+        </div>
+      )}
+
       <QuickLog activeSleep={!!activeSleep} onTap={handleQuickTap} />
+
+      {editing && (
+        <EditEventSheet
+          key={`${editing.type}-${editing.data.id}`}
+          event={editing}
+          loggedBy={profiles.find((p) => p.id === editing.data.logged_by)?.display_name ?? null}
+          onClose={() => setEditing(null)}
+          onSaved={handleEdited}
+          onDeleted={handleDeleted}
+        />
+      )}
 
       {modal === 'feed' && (
         <FeedForm
@@ -251,6 +355,44 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 700,
     fontSize: '1.1rem',
     color: 'var(--accent)',
+  },
+  age: {
+    fontSize: '0.72rem',
+    color: 'var(--muted)',
+    marginTop: 2,
+  },
+  toast: {
+    // Fixed just above the quick-log bar, whatever the scroll position.
+    position: 'fixed',
+    left: 16,
+    right: 16,
+    bottom: 'calc(96px + env(safe-area-inset-bottom))',
+    maxWidth: 448,
+    margin: '0 auto',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    background: 'var(--text)',
+    color: 'var(--bg)',
+    borderRadius: 'var(--radius)',
+    padding: '10px 14px',
+    fontSize: '0.85rem',
+    fontWeight: 600,
+    zIndex: 20,
+    boxShadow: '0 4px 16px rgba(0,0,0,0.35)',
+  },
+  toastBtn: {
+    background: 'none',
+    border: 'none',
+    color: 'var(--bg)',
+    fontWeight: 700,
+    fontSize: '0.85rem',
+    textDecoration: 'underline',
+    cursor: 'pointer',
+    padding: '6px 4px',
+    fontFamily: 'var(--font-body)',
+    minHeight: 32,
   },
   headerBtn: {
     background: 'none',

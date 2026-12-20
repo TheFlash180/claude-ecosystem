@@ -1,10 +1,13 @@
 import React, { useState } from 'react';
-import { saveEvent } from '../lib/eventQueue';
+import { newId, saveEvent } from '../lib/eventQueue';
+import { resolveWhen, timeProblem, type When } from '../lib/eventTime';
+import type { Logged } from '../types';
+import WhenPicker from './WhenPicker';
 
 interface Props {
   babyId: string;
   userId: string;
-  onDone: () => void;
+  onDone: (logged?: Logged) => void;
 }
 
 const types = [
@@ -14,30 +17,37 @@ const types = [
 ] as const;
 
 export default function NappyForm({ babyId, userId, onDone }: Props) {
+  const [when, setWhen] = useState<When>({ kind: 'now' });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   async function handleTap(nappyType: string) {
-    setSaving(true);
     setError('');
+    const loggedAt = resolveWhen(when);
+    const problem = timeProblem(loggedAt);
+    if (problem || !loggedAt) { setError(problem ?? 'Choose a time.'); return; }
+    setSaving(true);
+    const id = newId();
     const result = await saveEvent('nappy_events', {
+      id,
       baby_id: babyId,
       logged_by: userId,
       nappy_type: nappyType,
-      logged_at: new Date().toISOString(),
+      logged_at: loggedAt,
     });
     setSaving(false);
     if (result === 'error') {
       setError("Couldn't save — check your connection and try again.");
       return;
     }
-    onDone();
+    onDone({ table: 'nappy_events', id, label: 'Nappy logged' });
   }
 
   return (
-    <div style={styles.overlay} onClick={onDone}>
+    <div style={styles.overlay} onClick={() => onDone()}>
       <div style={styles.sheet} onClick={(e) => e.stopPropagation()}>
         <h3 style={styles.title}>Log Nappy</h3>
+        <WhenPicker value={when} onChange={setWhen} color="var(--nappy)" />
         <div style={styles.grid}>
           {types.map((t) => (
             <button
@@ -52,7 +62,7 @@ export default function NappyForm({ babyId, userId, onDone }: Props) {
           ))}
         </div>
         {error && <div style={styles.error}>{error}</div>}
-        <button onClick={onDone} style={styles.cancel}>Cancel</button>
+        <button onClick={() => onDone()} style={styles.cancel}>Cancel</button>
       </div>
     </div>
   );

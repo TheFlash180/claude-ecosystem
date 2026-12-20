@@ -38,6 +38,7 @@ const globalStyles = `
     --sleep: #7BA8E0;
     --nappy: #E0C97B;
     --weight: #A0D4B4;
+    --danger: #E07A7A;
     --overlay: rgba(18, 16, 24, 0.8);
     --radius: 12px;
     --font-display: 'Quicksand', sans-serif;
@@ -61,6 +62,7 @@ const globalStyles = `
     --sleep: #B0885A;
     --nappy: #A8914F;
     --weight: #9C8A5E;
+    --danger: #B5604C;
     --overlay: rgba(10, 6, 5, 0.85);
   }
 

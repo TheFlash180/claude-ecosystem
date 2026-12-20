@@ -1,15 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import type { FeedEvent, SleepEvent, NappyEvent } from '../types';
-import { elapsedText, lastFeedSummary } from '../lib/feedSummary';
+import { lastFeedSummary } from '../lib/feedSummary';
+import { sleepState } from '../lib/sleepSummary';
 
 interface Props {
   feeds: FeedEvent[];
   sleeps: SleepEvent[];
   nappies: NappyEvent[];
-}
-
-function timeAgo(iso: string, now: number): string {
-  return elapsedText(Math.max(0, now - new Date(iso).getTime()));
 }
 
 export default function SummaryCards({ feeds, sleeps, nappies }: Props) {
@@ -23,8 +20,7 @@ export default function SummaryCards({ feeds, sleeps, nappies }: Props) {
   }, []);
 
   const lastFeed = lastFeedSummary(feeds, now);
-  const lastSleep = sleeps[0];
-  const activeSleep = sleeps.find((s) => !s.ended_at);
+  const sleep = sleepState(sleeps, now);
 
   const todayStart = new Date(now);
   todayStart.setHours(0, 0, 0, 0);
@@ -44,7 +40,10 @@ export default function SummaryCards({ feeds, sleeps, nappies }: Props) {
     },
     {
       label: 'Sleep',
-      value: activeSleep ? 'Sleeping now' : lastSleep ? timeAgo(lastSleep.started_at, now) : '-',
+      // How long she has been asleep, or awake: "2h 40m ago" counted from
+      // when the last sleep *started* read as awake-time but wasn't.
+      value: sleep ? (sleep.asleep ? 'Asleep' : 'Awake') : '-',
+      sub: sleep ? `for ${sleep.for}\nsince ${sleep.since}` : undefined,
       color: 'var(--sleep)',
     },
     {

@@ -4,7 +4,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 // Supabase client. All four are stubbed here so the offline paths — the ones
 // that only ever run in a dead spot at 3am — can actually be exercised.
 
-interface Op { table: string; kind: 'insert' | 'update'; row: Record<string, unknown>; id?: string }
+interface Op { table: string; kind: 'insert' | 'update' | 'delete'; row: Record<string, unknown>; id?: string }
 
 let store: Record<string, string>;
 let online: boolean;
@@ -37,6 +37,18 @@ vi.mock('../supabase', () => ({
           applied.push({ table, kind: 'insert', row });
           tableOf(table).set(String(row.id), { ...row });
           return { error: null };
+        },
+        delete() {
+          return {
+            async eq(_col: string, id: string) {
+              duringWrite?.();
+              if (!online || failNetwork > 0) { failNetwork--; return { error: { message: 'Failed to fetch' } }; }
+              applied.push({ table, kind: 'delete', row: {}, id });
+              // Like PostgREST: deleting a row that is not there is no error.
+              tableOf(table).delete(id);
+              return { error: null };
+            },
+          };
         },
         update(patch: Record<string, unknown>) {
           return {
@@ -298,5 +310,122 @@ describe('flushQueue', () => {
     // Retried once the connection is back.
     expect(await flushQueue()).toBe(1);
     expect(queueLength()).toBe(0);
+  });
+});
+
+describe('delete and undo', () => {
+  it('deletes straight through when online', async () => {
+    const { saveEvent, saveDelete, queueLength } = await load();
+    await saveEvent('feed_events', { id: 'f1', started_at: 't' });
+    expect(await saveDelete('feed_events', 'f1')).toBe('saved');
+    expect(tableOf('feed_events').has('f1')).toBe(false);
+    expect(queueLength()).toBe(0);
+  });
+
+  it('hides a row deleted offline at once, and deletes it on the server once back', async () => {
+    const { saveEvent, saveDelete, mergePending, flushQueue } = await load();
+    await saveEvent('nappy_events', { id: 'n1', logged_at: 't' });
+    online = false;
+    expect(await saveDelete('nappy_events', 'n1')).toBe('queued');
+    // The server still holds it; the screen must not.
+    const serverList = [{ id: 'n1' }, { id: 'n2' }];
+    expect(mergePending(serverList, 'nappy_events').map((r) => r.id)).toEqual(['n2']);
+    online = true;
+    expect(await flushQueue()).toBe(1);
+    expect(tableOf('nappy_events').has('n1')).toBe(false);
+    // Queue empty again: whatever the server returns is shown as it is.
+    expect(mergePending(serverList, 'nappy_events').map((r) => r.id)).toEqual(['n1', 'n2']);
+  });
+
+  it('takes a row that never left the phone back out of the queue, edits and all', async () => {
+    online = false;
+    const { saveEvent, saveUpdate, saveDelete, queueLength, flushQueue, mergePending } = await load();
+    await saveEvent('sleep_events', { id: 's1', started_at: 't' });
+    await saveUpdate('sleep_events', 's1', { ended_at: 'u' });
+    await saveEvent('feed_events', { id: 'f1', started_at: 't' });
+    expect(queueLength()).toBe(3);
+    expect(await saveDelete('sleep_events', 's1')).toBe('saved');
+    expect(queueLength()).toBe(1);
+    expect(mergePending([], 'sleep_events')).toEqual([]);
+    online = true;
+    await flushQueue();
+    // Nothing about the sleep ever reached the server; the feed did.
+    expect(applied.map((o) => `${o.kind}:${o.table}`)).toEqual(['insert:feed_events']);
+  });
+
+  it('queues the delete behind an insert that is being flushed right now', async () => {
+    online = false;
+    const { saveEvent, saveDelete, flushQueue, queueLength } = await load();
+    await saveEvent('feed_events', { id: 'f1', started_at: 't' });
+    online = true;
+    let result: Promise<string> | null = null;
+    duringWrite = () => {
+      duringWrite = null;
+      // Pulling the insert out now would make the flush drop the wrong op.
+      result = saveDelete('feed_events', 'f1');
+    };
+    await flushQueue();
+    expect(await result).toBe('queued');
+    // The same flush carries on to the delete it found behind the insert.
+    expect(queueLength()).toBe(0);
+    expect(applied.map((o) => o.kind)).toEqual(['insert', 'delete']);
+    expect(tableOf('feed_events').has('f1')).toBe(false);
+  });
+
+  it('undo after a delete that reached the server puts the same row back', async () => {
+    const { saveEvent, saveDelete, restoreEvent } = await load();
+    await saveEvent('feed_events', { id: 'f1', started_at: '2026-12-20T01:00:00Z', feed_type: 'bottle' });
+    const row = { ...tableOf('feed_events').get('f1')! };
+    await saveDelete('feed_events', 'f1');
+    expect(await restoreEvent('feed_events', row)).toBe('saved');
+    expect(tableOf('feed_events').get('f1')).toEqual(row);
+  });
+
+  it('undo of a delete still waiting offline withdraws it, sending nothing', async () => {
+    const { saveEvent, saveDelete, restoreEvent, queueLength, mergePending } = await load();
+    await saveEvent('feed_events', { id: 'f1', started_at: 't' });
+    online = false;
+    await saveDelete('feed_events', 'f1');
+    const row = { ...tableOf('feed_events').get('f1')! };
+    expect(await restoreEvent('feed_events', row)).toBe('saved');
+    expect(queueLength()).toBe(0);
+    expect(mergePending([row as { id: string }], 'feed_events')).toHaveLength(1);
+    expect(applied.map((o) => o.kind)).toEqual(['insert']);
+  });
+
+  it('undo of a never-synced row that was deleted logs it again', async () => {
+    online = false;
+    const { saveEvent, saveDelete, restoreEvent, pendingFor } = await load();
+    await saveEvent('nappy_events', { id: 'n1', logged_at: 't' });
+    const row = pendingFor('nappy_events').inserts[0];
+    await saveDelete('nappy_events', 'n1');
+    expect(pendingFor('nappy_events').inserts).toHaveLength(0);
+    expect(await restoreEvent('nappy_events', row)).toBe('queued');
+    expect(pendingFor('nappy_events').inserts.map((r) => r.id)).toEqual(['n1']);
+  });
+
+  it('a re-insert queued behind a pending delete is what survives', async () => {
+    const { saveEvent, saveDelete, mergePending, flushQueue } = await load();
+    await saveEvent('feed_events', { id: 'f1', started_at: 't' });
+    const row = { ...tableOf('feed_events').get('f1')! };
+    online = false;
+    await saveDelete('feed_events', 'f1');
+    online = true;
+    // Same id, ops still queued: it must go behind the delete, not around it.
+    expect(await saveEvent('feed_events', row)).toBe('queued');
+    expect(mergePending<{ id: string }>([], 'feed_events').map((r) => r.id)).toEqual(['f1']);
+    await flushQueue();
+    expect(tableOf('feed_events').has('f1')).toBe(true);
+  });
+
+  it('a permanent rejection of a delete does not jam the queue', async () => {
+    online = false;
+    const { saveDelete, saveEvent, flushQueue, queueLength } = await load();
+    await saveDelete('weight_events', 'w1');
+    await saveEvent('feed_events', { id: 'f1', started_at: 't' });
+    online = true;
+    await flushQueue();
+    expect(queueLength()).toBe(0);
+    expect(tableOf('feed_events').has('f1')).toBe(true);
   });
 });

@@ -18,10 +18,10 @@ const QUEUE_KEY = 'baby-logger:event-queue';
 export const QUEUE_EVENT = 'baby-queue-change';
 
 interface QueuedOp {
-  kind: 'insert' | 'update';
+  kind: 'insert' | 'update' | 'delete';
   table: string;
   payload: Record<string, unknown>;
-  id?: string; // update target
+  id?: string; // update / delete target
   queuedAt: string;
 }
 
@@ -64,36 +64,51 @@ function isNetworkError(err: { message?: string } | null): boolean {
 
 /** Queued writes for one table, ready to merge into what the server returned.
  *  Updates are kept separate because they can target a row that is already on
- *  the server as well as one still sitting in the queue. */
+ *  the server as well as one still sitting in the queue. Deletes are the ids
+ *  whose last queued op removes them: those must vanish from the screen now,
+ *  not after the next sync, or a mistaken feed stays on display while the
+ *  phone is offline and still counts as "last feed". */
 export interface Pending {
   inserts: Record<string, unknown>[];
   updates: Map<string, Record<string, unknown>>;
+  deletes: Set<string>;
 }
 
 export function pendingFor(table: string): Pending {
-  const inserts: Record<string, unknown>[] = [];
+  const inserts = new Map<string, Record<string, unknown>>();
   const updates = new Map<string, Record<string, unknown>>();
+  const deletes = new Set<string>();
 
+  // Replayed in queue order, which is the order the server will apply them in:
+  // a delete then an undo (insert) leaves the row, an insert then a delete
+  // leaves nothing.
   for (const op of loadQueue()) {
     if (op.table !== table) continue;
     if (op.kind === 'insert') {
-      inserts.push(op.payload);
-    } else if (op.id) {
-      // Later patches win, matching the order the server will apply them in.
+      const id = String(op.payload.id);
+      inserts.set(id, op.payload);
+      deletes.delete(id);
+    } else if (op.kind === 'delete') {
+      if (!op.id) continue;
+      inserts.delete(op.id);
+      updates.delete(op.id);
+      deletes.add(op.id);
+    } else if (op.id && !deletes.has(op.id)) {
+      // Later patches win.
       updates.set(op.id, { ...(updates.get(op.id) ?? {}), ...op.payload });
     }
   }
-  return { inserts, updates };
+  return { inserts: [...inserts.values()], updates, deletes };
 }
 
 /** Server rows plus anything still queued, with queued patches applied. Rows
  *  the server already returned take precedence over a queued insert with the
  *  same id, which happens in the window between a flush and the next refetch. */
 export function mergePending<T extends { id: string }>(rows: T[], table: string): T[] {
-  const { inserts, updates } = pendingFor(table);
+  const { inserts, updates, deletes } = pendingFor(table);
   const byId = new Map<string, T>();
 
-  for (const r of rows) byId.set(r.id, r);
+  for (const r of rows) if (!deletes.has(r.id)) byId.set(r.id, r);
   for (const ins of inserts) {
     const id = ins.id as string | undefined;
     if (!id || byId.has(id)) continue;
@@ -122,7 +137,10 @@ export async function saveEvent(
   // rather than merely ordering oddly.
   const row = { id: newId(), created_at: new Date().toISOString(), ...payload };
 
-  if (!navigator.onLine) {
+  // A row with ops still queued against its id (an undo of a delete that has
+  // not synced) must go behind them, or the queued delete would land after
+  // this insert and remove it again.
+  if (!navigator.onLine || hasQueuedOps(table, String(row.id))) {
     enqueue({ kind: 'insert', table, payload: row, queuedAt: new Date().toISOString() });
     return 'queued';
   }
@@ -156,6 +174,61 @@ export async function saveUpdate(
     return 'queued';
   }
   return 'error';
+}
+
+/** Remove a row: a mistaken log, or a correction. Same offline semantics as
+ *  the others, with one shortcut: a row that never left this phone is simply
+ *  taken back out of the queue (with any edits queued against it), so the
+ *  other phone never sees it appear and disappear.
+ *
+ *  That shortcut is only safe while no flush is running. The flush reads the
+ *  head of the queue, awaits the write, then drops the head; pulling ops out
+ *  underneath it would make it drop the wrong one. Mid-flush, the delete is
+ *  queued instead and lands after the insert. */
+export async function saveDelete(table: string, id: string): Promise<SaveResult> {
+  if (!flushing && isQueuedLocally(table, id)) {
+    saveQueue(loadQueue().filter(op => !(op.table === table && opTarget(op) === id)));
+    return 'saved';
+  }
+  if (!navigator.onLine || hasQueuedOps(table, id)) {
+    enqueue({ kind: 'delete', table, id, payload: {}, queuedAt: new Date().toISOString() });
+    return 'queued';
+  }
+  const { error } = await supabase().from(table).delete().eq('id', id);
+  if (!error) return 'saved';
+  if (isNetworkError(error)) {
+    enqueue({ kind: 'delete', table, id, payload: {}, queuedAt: new Date().toISOString() });
+    return 'queued';
+  }
+  return 'error';
+}
+
+/** Put back a row that was just deleted (the Undo on "Deleted"). If the delete
+ *  is still waiting in the queue it is withdrawn, so nothing is sent at all;
+ *  otherwise the row is inserted again with its own id and timestamps. */
+export async function restoreEvent(
+  table: string,
+  row: Record<string, unknown>,
+): Promise<SaveResult> {
+  const id = String(row.id);
+  if (!flushing) {
+    const q = loadQueue();
+    const last = q.map(opTarget).lastIndexOf(id);
+    if (last >= 0 && q[last].table === table && q[last].kind === 'delete') {
+      q.splice(last, 1);
+      saveQueue(q);
+      return 'saved';
+    }
+  }
+  return saveEvent(table, row);
+}
+
+function opTarget(op: QueuedOp): string | undefined {
+  return op.kind === 'insert' ? (op.payload.id as string | undefined) : op.id;
+}
+
+function hasQueuedOps(table: string, id: string): boolean {
+  return loadQueue().some(op => op.table === table && opTarget(op) === id);
 }
 
 function isQueuedLocally(table: string, id: string): boolean {
@@ -204,7 +277,9 @@ export async function flushQueue(): Promise<number> {
       const { error } =
         op.kind === 'insert'
           ? await sb.from(op.table).insert(op.payload)
-          : await sb.from(op.table).update(op.payload).eq('id', op.id ?? '');
+          : op.kind === 'delete'
+            ? await sb.from(op.table).delete().eq('id', op.id ?? '')
+            : await sb.from(op.table).update(op.payload).eq('id', op.id ?? '');
       if (error) {
         if (isNetworkError(error)) break;
         q = dropHead(); // permanent rejection — drop and continue
