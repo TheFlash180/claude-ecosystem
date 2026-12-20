@@ -1,16 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { saveEvent, saveUpdate } from '../lib/eventQueue';
-import type { SleepEvent } from '../types';
+import { newId, saveEvent, saveUpdate } from '../lib/eventQueue';
+import { sleepProblem } from '../lib/eventEdit';
+import { resolveWhen, timeProblem, type When } from '../lib/eventTime';
+import type { Logged, SleepEvent } from '../types';
+import WhenPicker from './WhenPicker';
 
 interface Props {
   babyId: string;
   userId: string;
   activeSleep: SleepEvent | null;
-  onToggle: () => void;
+  onToggle: (logged?: Logged) => void;
 }
 
 export default function SleepToggle({ babyId, userId, activeSleep, onToggle }: Props) {
   const [elapsed, setElapsed] = useState('');
+  const [when, setWhen] = useState<When>({ kind: 'now' });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -30,28 +34,33 @@ export default function SleepToggle({ babyId, userId, activeSleep, onToggle }: P
   }, [activeSleep]);
 
   async function handleToggle() {
-    setSaving(true);
     setError('');
-
+    const at = resolveWhen(when);
+    const problem = timeProblem(at)
+      ?? (activeSleep && at ? sleepProblem(activeSleep.started_at, at) : null);
+    if (problem || !at) { setError(problem ?? 'Choose a time.'); return; }
+    setSaving(true);
+    const id = activeSleep ? activeSleep.id : newId();
     const result = activeSleep
-      ? await saveUpdate('sleep_events', activeSleep.id, {
-          ended_at: new Date().toISOString(),
-        })
+      ? await saveUpdate('sleep_events', activeSleep.id, { ended_at: at })
       : await saveEvent('sleep_events', {
+          id,
           baby_id: babyId,
           logged_by: userId,
-          started_at: new Date().toISOString(),
+          started_at: at,
         });
     setSaving(false);
     if (result === 'error') {
       setError("Couldn't save — check your connection and try again.");
       return;
     }
-    onToggle();
+    // Stopping is an edit, not a new row, so there is nothing to undo by
+    // deleting; a wrong wake-up time is corrected by tapping the sleep.
+    onToggle(activeSleep ? undefined : { table: 'sleep_events', id, label: 'Sleep started' });
   }
 
   return (
-    <div style={styles.overlay} onClick={onToggle}>
+    <div style={styles.overlay} onClick={() => onToggle()}>
       <div style={styles.sheet} onClick={(e) => e.stopPropagation()}>
         <h3 style={styles.title}>
           {activeSleep ? 'Currently sleeping' : 'Start sleep'}
@@ -60,6 +69,13 @@ export default function SleepToggle({ babyId, userId, activeSleep, onToggle }: P
         {activeSleep && elapsed && (
           <div style={styles.elapsed}>{elapsed}</div>
         )}
+
+        <WhenPicker
+          value={when}
+          onChange={setWhen}
+          color="var(--sleep)"
+          label={activeSleep ? 'Woke up' : 'Fell asleep'}
+        />
 
         <button onClick={handleToggle} disabled={saving} style={{
           ...styles.btn,
@@ -71,7 +87,7 @@ export default function SleepToggle({ babyId, userId, activeSleep, onToggle }: P
         </button>
 
         {error && <div style={styles.error}>{error}</div>}
-        <button onClick={onToggle} style={styles.cancel}>Close</button>
+        <button onClick={() => onToggle()} style={styles.cancel}>Close</button>
       </div>
     </div>
   );

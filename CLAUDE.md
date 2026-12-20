@@ -202,6 +202,30 @@ counted shop. The rules that make it trustworthy, all deliberate:
   opens on the other side (`lib/feedSummary.ts`). The hub's newborn card has
   its own copy of those rules in `today.ts` — keep the two in step.
 
+Since December 2026 every entry can be **corrected or removed**: tap it in the
+timeline (`EditEventSheet.tsx`). No schema change was needed, because the
+`household members` policy already allows update and delete. Four things in it
+are deliberate:
+
+- **Edits and deletes go through the offline queue** like new logs
+  (`saveUpdate`, `saveDelete`, `restoreEvent` in `lib/eventQueue.ts`). A row
+  deleted offline disappears from the screen at once (`mergePending` drops
+  it). A row that never left the phone is taken back out of the queue rather
+  than sent and then removed, but only while no flush is running. Mid-flush
+  the delete is queued behind the insert instead, because the flush drops the
+  head of the queue after its write.
+- **Realtime cannot filter DELETE events**, so PostBirthView subscribes to
+  them unfiltered as well. With only the `baby_id` filter, a delete on one
+  phone never reached the other until the app was reopened.
+- **Delete is two taps, then Undo** for 7 seconds, and every new log offers
+  Undo too. That is better than a `confirm()` you accept by reflex half
+  asleep.
+- **Numbers are read strictly** (`lib/eventEdit.ts`). Before this, `3.4` in
+  the grams box was saved as a 3 g baby, and a duration typed before
+  switching to Bottle rode along onto the bottle feed. Every form can also
+  log at an earlier time (`WhenPicker`). A time in the future, or a sleep that
+  ends before it starts, is refused rather than saved.
+
 ### What the apps are, where the name misleads
 
 Most are what they sound like. Two are not:

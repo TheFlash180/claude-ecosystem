@@ -64,3 +64,13 @@ export type TimelineEvent =
   | { type: 'sleep'; data: SleepEvent }
   | { type: 'nappy'; data: NappyEvent }
   | { type: 'weight'; data: WeightEvent };
+
+export type EventTable = 'feed_events' | 'sleep_events' | 'nappy_events' | 'weight_events';
+
+/** What a form just wrote, so the screen can offer to undo it. */
+export interface Logged {
+  table: EventTable;
+  id: string;
+  /** "Feed logged", "Sleep started" … */
+  label: string;
+}
