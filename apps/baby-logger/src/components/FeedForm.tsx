@@ -11,6 +11,8 @@ interface Props {
   /** Opens on this type — the other side after a breast feed. */
   defaultType?: string;
   onDone: (logged?: Logged) => void;
+  /** Time this breastfeed live instead of entering minutes. */
+  onStartTimer?: (side: 'left' | 'right') => void;
 }
 
 const feedTypes = [
@@ -20,7 +22,7 @@ const feedTypes = [
   { value: 'solid', label: 'Solid food' },
 ] as const;
 
-export default function FeedForm({ babyId, userId, defaultType = 'bottle', onDone }: Props) {
+export default function FeedForm({ babyId, userId, defaultType = 'bottle', onDone, onStartTimer }: Props) {
   const [feedType, setFeedType] = useState<string>(defaultType);
   const [duration, setDuration] = useState('');
   const [amount, setAmount] = useState('');
@@ -76,6 +78,16 @@ export default function FeedForm({ babyId, userId, defaultType = 'bottle', onDon
             </button>
           ))}
         </div>
+
+        {isBreast && onStartTimer && (
+          <button
+            type="button"
+            onClick={() => onStartTimer(feedType === 'breast_left' ? 'left' : 'right')}
+            style={styles.timerBtn}
+          >
+            ⏱ Start a timer on the {feedType === 'breast_left' ? 'left' : 'right'} instead
+          </button>
+        )}
 
         {isBreast && (
           <input
@@ -176,6 +188,20 @@ const styles: Record<string, React.CSSProperties> = {
     fontFamily: 'var(--font-body)',
     outline: 'none',
     marginBottom: 12,
+  },
+  timerBtn: {
+    width: '100%',
+    background: 'transparent',
+    border: '1px dashed var(--accent-secondary)',
+    borderRadius: 'var(--radius)',
+    padding: '12px',
+    color: 'var(--accent-secondary)',
+    fontSize: '0.9rem',
+    fontWeight: 600,
+    cursor: 'pointer',
+    fontFamily: 'var(--font-body)',
+    marginBottom: 12,
+    minHeight: 44,
   },
   actions: {
     display: 'flex',

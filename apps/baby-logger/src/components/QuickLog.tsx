@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { type ReactNode } from 'react';
 
 type LogType = 'feed' | 'sleep' | 'nappy' | 'weight';
 
 interface Props {
   activeSleep: boolean;
   onTap: (type: LogType) => void;
+  /** Shown inside the bar, above the buttons (the running feed timer). */
+  above?: ReactNode;
 }
 
 const buttons: { type: LogType; emoji: string; label: string; color: string }[] = [
@@ -14,8 +16,10 @@ const buttons: { type: LogType; emoji: string; label: string; color: string }[] 
   { type: 'weight', emoji: '⚖️', label: 'Weight', color: 'var(--weight)' },
 ];
 
-export default function QuickLog({ activeSleep, onTap }: Props) {
+export default function QuickLog({ activeSleep, onTap, above }: Props) {
   return (
+    <div style={styles.wrap}>
+    {above}
     <div style={styles.bar}>
       {buttons.map((b) => (
         <button
@@ -37,6 +41,7 @@ export default function QuickLog({ activeSleep, onTap }: Props) {
           </span>
         </button>
       ))}
+      </div>
       <style>{`
         @keyframes sleepPulse {
           0%, 100% { box-shadow: 0 0 0 0 rgba(123, 168, 224, 0.4); }
@@ -48,10 +53,7 @@ export default function QuickLog({ activeSleep, onTap }: Props) {
 }
 
 const styles: Record<string, React.CSSProperties> = {
-  bar: {
-    display: 'grid',
-    gridTemplateColumns: 'repeat(4, 1fr)',
-    gap: 8,
+  wrap: {
     padding: '12px 0',
     position: 'sticky',
     bottom: 0,
@@ -59,6 +61,11 @@ const styles: Record<string, React.CSSProperties> = {
     borderTop: '1px solid var(--border)',
     paddingBottom: 'max(12px, env(safe-area-inset-bottom))',
     zIndex: 10,
+  },
+  bar: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(4, 1fr)',
+    gap: 8,
   },
   btn: {
     display: 'flex',

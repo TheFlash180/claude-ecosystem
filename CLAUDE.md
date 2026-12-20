@@ -226,6 +226,28 @@ are deliberate:
   log at an earlier time (`WhenPicker`). A time in the future, or a sleep that
   ends before it starts, is refused rather than saved.
 
+Since December 2026 it also **guides**: a feed timer, a next-feed estimate,
+an "on track" panel and a Guide page. Four things in it are load-bearing:
+
+- **Every threshold has a named source** (`SOURCES` in `lib/guidance.ts`,
+  listed on the Guide page). Feeds, wet and dirty nappies by day of life
+  follow UNICEF UK's breastfeeding assessment tool, NHS and AAP; weight
+  follows UNICEF UK (no more than 10% lost) and NHS Lothian (back by 2–3
+  weeks). Change a number only with a source. Every warning ends in "mention
+  it to your midwife or clinic" and never concludes anything itself.
+- **Nothing is flagged until a full day is logged**, and every warning
+  allows that a feed may simply not have been logged. Sleep is shown but
+  never judged, because naps go unlogged too often for a target to be fair.
+- **The timer saves one feed row per sitting**: the side she started on, the
+  minutes timed, and a note like "Left 12 min, then right 8 min". That keeps
+  "last feed", the side the next feed opens on, and the hub's newborn card
+  (which reads only the latest row) right without changing their rules.
+  The timer is timestamps in localStorage (`lib/feedTimer.ts`), so it
+  survives a locked screen or a closed app. It is per phone.
+- **Feeds are counted as sittings** (`sittings`): rows starting within 15
+  minutes of the previous one ending, such as a second side or a top-up,
+  count as one feed, the way the guidance counts feeds.
+
 ### What the apps are, where the name misleads
 
 Most are what they sound like. Two are not:
