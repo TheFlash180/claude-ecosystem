@@ -10,7 +10,8 @@ begin
     'marvel_push_subs', 'marvel_push_reminders', 'marvel_watched',
     'mealprep_recipes', 'mealprep_cook_list', 'mealprep_ticks', 'mealprep_push_subs',
     'pricewatch_products', 'pricewatch_prices', 'pricewatch_tracks', 'pricewatch_links', 'pricewatch_push_subs',
-    'sport_push_subs', 'sport_push_reminders'
+    'sport_push_subs', 'sport_push_reminders',
+    'baby_push_subs'
   ] loop
     if to_regclass('public.' || t) is not null then
       execute format('drop trigger if exists household_guard on public.%I', t);

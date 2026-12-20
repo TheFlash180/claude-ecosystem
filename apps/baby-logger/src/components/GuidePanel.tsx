@@ -4,6 +4,9 @@ import { pctText } from '../lib/guidance';
 import { durationText } from '../lib/days';
 import { clockTime } from '../lib/eventTime';
 import { elapsedText } from '../lib/feedSummary';
+import { centileText, type GrowthCheck } from '../lib/growth';
+import { colourLabel, type PooNote } from '../lib/pooColour';
+import { inDaysText, type DatedVisit } from '../lib/vaccines';
 
 // The compact "how is she doing?" card on the main screen. Quiet when all is
 // well (ticks), plain when something is short, and always one tap from the
@@ -13,13 +16,18 @@ interface Props {
   track: OnTrack | null;
   next: NextFeed | null;
   weight: WeightCheck | null;
+  /** Null until the WHO tables have loaded, or with nothing to plot. */
+  growth: GrowthCheck | null;
+  poo: PooNote | null;
+  /** The next clinic visit, only when it is close (VISIT_SOON_DAYS). */
+  visit: DatedVisit | null;
   now: number;
   onOpenGuide: () => void;
 }
 
 const MARK: Record<string, string> = { ok: '✓', low: '!', info: '·' };
 
-export default function GuidePanel({ track, next, weight, now, onOpenGuide }: Props) {
+export default function GuidePanel({ track, next, weight, growth, poo, visit, now, onOpenGuide }: Props) {
   const lows = track?.lines.filter((l) => l.status === 'low') ?? [];
   return (
     <section style={styles.card} aria-label="On track">
@@ -60,10 +68,35 @@ export default function GuidePanel({ track, next, weight, now, onOpenGuide }: Pr
             {weight.status === 'low' ? '!' : '✓'}
           </span>
           <span style={{ flex: 1 }}>Weight {(weight.latestG / 1000).toFixed(2)} kg</span>
-          <span style={styles.usual}>{pctText(weight.pct)} since birth</span>
+          <span style={styles.usual}>
+            {pctText(weight.pct)} since birth
+            {growth?.latest ? ` · ${centileText(growth.latest.z)} centile` : ''}
+          </span>
         </div>
       )}
       {weight && weight.status === 'low' && <div style={styles.warn}>{weight.message}</div>}
+      {growth && growth.status === 'low' && (weight?.status !== 'low') && <div style={styles.warn}>{growth.message}</div>}
+
+      {poo && (
+        <div style={styles.line}>
+          <span style={{ ...styles.mark, ...(poo.status === 'low' ? styles.low : poo.status === 'ok' ? styles.ok : {}) }}>
+            {MARK[poo.status]}
+          </span>
+          <span style={{ flex: 1 }}>Last poo {colourLabel(poo.colour)?.toLowerCase()}</span>
+          {poo.status !== 'low' && <span style={styles.usual}>{poo.message}</span>}
+        </div>
+      )}
+      {poo && poo.status === 'low' && <div style={styles.warn}>{poo.message}</div>}
+
+      {visit && (
+        <div style={styles.line}>
+          <span style={styles.mark}>{'\u{1F489}'}</span>
+          <span style={{ flex: 1 }}>
+            <strong>{visit.age} vaccinations {inDaysText(visit.inDays)}</strong>
+            <span style={styles.usual}> · {visit.vaccines.length} {visit.vaccines.length === 1 ? 'vaccine' : 'vaccines'}, take her Road-to-Health booklet</span>
+          </span>
+        </div>
+      )}
 
       <button type="button" onClick={onOpenGuide} style={styles.guideBtn}>
         Guide for this week · when to call the doctor ›

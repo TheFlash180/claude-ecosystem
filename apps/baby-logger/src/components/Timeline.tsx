@@ -1,4 +1,5 @@
 import React from 'react';
+import { colourLabel } from '../lib/pooColour';
 import type { TimelineEvent, UserProfile } from '../types';
 import type { DayGroup } from '../lib/days';
 import { durationText } from '../lib/days';
@@ -49,7 +50,9 @@ function renderEvent(event: TimelineEvent) {
     case 'nappy': {
       const d = event.data;
       const typeLabel: Record<string, string> = { wet: 'Wet', dirty: 'Dirty', both: 'Wet & dirty' };
-      return { emoji: '\u{1F9F7}', label: 'Nappy', detail: typeLabel[d.nappy_type] ?? d.nappy_type, color: 'var(--nappy)' };
+      const colour = d.nappy_type !== 'wet' ? colourLabel(d.colour) : null;
+      const detail = (typeLabel[d.nappy_type] ?? d.nappy_type) + (colour ? ` · ${colour.toLowerCase()}` : '');
+      return { emoji: '\u{1F9F7}', label: 'Nappy', detail, color: 'var(--nappy)' };
     }
     case 'weight': {
       const d = event.data;

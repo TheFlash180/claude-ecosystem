@@ -79,6 +79,8 @@ create table if not exists nappy_events (
 alter table nappy_events enable row level security;
 create policy "household members" on nappy_events for all to authenticated
   using ((select public.is_household_member())) with check ((select public.is_household_member()));
+-- Since Dec 2026 nappy_events also has `colour` (poo colour): supabase/nappy_colour.sql.
+-- "Feed due" push subscriptions live in supabase/push.sql (baby_push_subs + RPCs).
 
 -- 6. WEIGHT EVENTS
 create table if not exists weight_events (

@@ -3,6 +3,8 @@ import { newId, saveEvent } from '../lib/eventQueue';
 import { resolveWhen, timeProblem, type When } from '../lib/eventTime';
 import type { Logged } from '../types';
 import WhenPicker from './WhenPicker';
+import ColourPicker from './ColourPicker';
+import type { PooColour } from '../lib/pooColour';
 
 interface Props {
   babyId: string;
@@ -18,6 +20,7 @@ const types = [
 
 export default function NappyForm({ babyId, userId, onDone }: Props) {
   const [when, setWhen] = useState<When>({ kind: 'now' });
+  const [colour, setColour] = useState<PooColour | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -34,6 +37,8 @@ export default function NappyForm({ babyId, userId, onDone }: Props) {
       logged_by: userId,
       nappy_type: nappyType,
       logged_at: loggedAt,
+      // A wet nappy has no poo to describe; the column refuses one.
+      ...(colour && nappyType !== 'wet' ? { colour } : {}),
     });
     setSaving(false);
     if (result === 'error') {
@@ -48,6 +53,10 @@ export default function NappyForm({ babyId, userId, onDone }: Props) {
       <div style={styles.sheet} onClick={(e) => e.stopPropagation()}>
         <h3 style={styles.title}>Log Nappy</h3>
         <WhenPicker value={when} onChange={setWhen} color="var(--nappy)" />
+        <div style={styles.colourHead}>Poo colour, if you want to note it, then tap Dirty or Both</div>
+        <div style={{ marginBottom: 12 }}>
+          <ColourPicker value={colour} onChange={setColour} disabled={saving} />
+        </div>
         <div style={styles.grid}>
           {types.map((t) => (
             <button
@@ -98,10 +107,17 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'grid',
     gridTemplateColumns: 'repeat(3, 1fr)',
     gap: 10,
-    marginBottom: 16,
+    marginBottom: 14,
+  },
+  colourHead: {
+    fontSize: '0.72rem',
+    color: 'var(--muted)',
+    margin: '0 0 6px',
+    fontFamily: 'var(--font-body)',
   },
   error: {
-    color: '#e07a7a',
+    color: 'var(--danger)',
+    marginTop: 8,
     fontSize: '0.82rem',
     marginBottom: 8,
     fontFamily: 'var(--font-body)',

@@ -45,6 +45,8 @@ export interface NappyEvent {
   logged_by: string;
   nappy_type: 'wet' | 'dirty' | 'both';
   logged_at: string;
+  /** Poo colour, for dirty or both; null when not noted (and on wet). */
+  colour?: 'black' | 'green' | 'yellow' | 'brown' | 'pale' | 'red' | null;
   notes: string | null;
   created_at: string;
 }

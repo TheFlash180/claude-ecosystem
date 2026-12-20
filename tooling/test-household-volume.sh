@@ -44,6 +44,8 @@ awk '/^create or replace function public.is_household_member\(\)/,/^\$\$;/' pack
 for f in apps/*/supabase/schema.sql; do
   admin -f "$f" >/dev/null 2>&1 || { echo "$f failed"; admin -f "$f" 2>&1 | grep -m3 ERROR; exit 1; }
 done
+# Baby Logger keeps its tables outside schema.sql; its push table is the one the guard covers.
+admin -f apps/baby-logger/supabase/push.sql >/dev/null || { echo "baby-logger push.sql failed"; exit 1; }
 
 # The live grants: definer RPCs callable by the API roles, tables read-only for them (EC-06).
 TABLES=$(grep -o "'[a-z_]*'" packages/shared/supabase/api_write_grants.sql | tr -d "'")
@@ -124,8 +126,8 @@ refused "anon can't read the window table" "permission denied" "$(as "select cou
 refused "anon can't reset the count" "permission denied" "$(as "delete from public.household_guard_window")"
 refused "anon can't call the guard's functions" "permission denied" "$(as "select public.household_volume_bytes()")"
 refused "signed-in users can't either" "permission denied" "$(as "select public.household_volume_limit()" authenticated)"
-check "every guarded table has both triggers" 36 "$(val "select count(*) from pg_trigger where tgname in ('household_guard', 'household_guard_new') and not tgisinternal")"
-check "every guarded table exists in the copies of record" 18 "$(val "select count(*) from unnest(public.household_guarded_tables()) t where to_regclass('public.' || t) is not null")"
+check "every guarded table has both triggers" 38 "$(val "select count(*) from pg_trigger where tgname in ('household_guard', 'household_guard_new') and not tgisinternal")"
+check "every guarded table exists in the copies of record" 19 "$(val "select count(*) from unnest(public.household_guarded_tables()) t where to_regclass('public.' || t) is not null")"
 
 echo "7. Rollback, then apply again"
 admin -f packages/shared/supabase/household_volume_guard.down.sql >/dev/null || { echo "rollback failed"; exit 1; }
@@ -133,7 +135,7 @@ check "the rollback removes the triggers" 0 "$(val "select count(*) from pg_trig
 check "and the functions and the window table" 00 "$(val "select count(*) from pg_proc where proname like 'household\_%' and proname <> 'household_access'")$(val "select count(*) from pg_class where relname = 'household_guard_window'")" 
 check "the apps write as before" t "$(as "select public.mealprep_tick('big-again', repeat('y', 10000), false)")"
 admin -f packages/shared/supabase/household_volume_guard.sql >/dev/null && admin -f packages/shared/supabase/household_volume_guard.sql >/dev/null || { echo "re-apply failed"; exit 1; }
-check "it applies again, twice without harm" 36 "$(val "select count(*) from pg_trigger where tgname in ('household_guard', 'household_guard_new')")"
+check "it applies again, twice without harm" 38 "$(val "select count(*) from pg_trigger where tgname in ('household_guard', 'household_guard_new')")"
 
 psql "$PGURL" -X -q -c "drop database if exists household_volume_test" >/dev/null
 echo
