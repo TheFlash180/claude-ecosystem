@@ -27,6 +27,7 @@ revoke all on public.household_guard_window from anon, authenticated;
 
 -- The tables the public RPCs write (claude-ecosystem copy of record, 29 Nov 2026). Admin-only tables
 -- (marvel_titles, sport_events, sport_categories) need the admin password and are written by the syncs.
+-- baby_push_subs (Dec 2026) is written by household members only, through baby_push_save; guarded all the same.
 create or replace function public.household_guarded_tables() returns text[]
 language sql immutable set search_path = '' as $$
   select array[
@@ -35,7 +36,8 @@ language sql immutable set search_path = '' as $$
     'marvel_push_subs', 'marvel_push_reminders', 'marvel_watched',
     'mealprep_recipes', 'mealprep_cook_list', 'mealprep_ticks', 'mealprep_push_subs',
     'pricewatch_products', 'pricewatch_prices', 'pricewatch_tracks', 'pricewatch_links', 'pricewatch_push_subs',
-    'sport_push_subs', 'sport_push_reminders'
+    'sport_push_subs', 'sport_push_reminders',
+    'baby_push_subs'
   ]
 $$;
 

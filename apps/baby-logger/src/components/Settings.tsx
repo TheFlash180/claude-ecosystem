@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import type { Baby, UserProfile } from '../types';
 import { readNightPref, writeNightPref, type NightPref } from '../lib/night';
+import { disableReminders, enableReminders, GAPS, gapText, getReminder, pushSupported } from '../lib/push';
 
 const NIGHT_OPTIONS: { value: NightPref; label: string }[] = [
   { value: 'auto', label: 'Auto (7pm–6am)' },
@@ -35,6 +36,37 @@ export default function Settings({ baby, onBabyUpdate, onBack, onSignOut }: Prop
   const [babyName, setBabyName] = useState(baby.name ?? '');
   const [saving, setSaving] = useState(false);
   const [nightPref, setNightPref] = useState<NightPref>(readNightPref);
+  // undefined = still reading; null = off; a number = the gap in minutes.
+  const [reminder, setReminder] = useState<number | null | undefined>(undefined);
+  const [reminderBusy, setReminderBusy] = useState(false);
+  const [reminderMsg, setReminderMsg] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    void getReminder().then((r) => {
+      if (!alive) return;
+      if (r === 'error') { setReminderMsg("Couldn't check this phone's reminders. Check your connection."); return; }
+      setReminder(r);
+    });
+    return () => { alive = false; };
+  }, []);
+
+  async function chooseReminder(gap: number | null) {
+    if (gap === reminder) return;
+    setReminderBusy(true);
+    setReminderMsg('');
+    if (gap === null) {
+      if (await disableReminders()) setReminder(null);
+      else setReminderMsg("Couldn't turn them off. Check your connection and try again.");
+    } else {
+      const r = await enableReminders(gap);
+      if (r === 'ok') setReminder(gap);
+      else if (r === 'denied') setReminderMsg('Notifications are blocked for this app. Allow them in your phone\'s settings, then try again.');
+      else if (r === 'unsupported') setReminderMsg('This browser can\'t receive notifications. On an iPhone, add Baby Logger to the Home Screen first and open it from there.');
+      else setReminderMsg("Couldn't turn them on. Check your connection and try again.");
+    }
+    setReminderBusy(false);
+  }
 
   // Week counter: current gestational age (anchor if set, else due-date maths)
   const currentDays = baby.week_anchor
@@ -171,6 +203,42 @@ export default function Settings({ baby, onBabyUpdate, onBack, onSignOut }: Prop
           ))}
         </div>
       </section>
+
+      {baby.birth_date && (
+        <section style={styles.section}>
+          <h3 style={styles.sectionTitle}>Feed reminders</h3>
+          <div style={styles.info}>
+            A notification on this phone when it has been this long since the start of the last feed,
+            once per feed. Logging the next feed sets it again. Each phone chooses its own.
+          </div>
+          <div role="group" aria-label="Feed reminder gap" style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 6, marginTop: 10 }}>
+            {([null, ...GAPS] as (number | null)[]).map((g) => {
+              const on = reminder === g;
+              return (
+                <button
+                  key={g ?? 'off'}
+                  onClick={() => void chooseReminder(g)}
+                  disabled={reminderBusy || reminder === undefined || (!pushSupported() && g !== null)}
+                  aria-pressed={on}
+                  style={{
+                    ...styles.smallBtn,
+                    padding: '10px 0',
+                    ...(on ? {} : { background: 'none', color: 'var(--muted)', border: '1px solid var(--border)' }),
+                  }}
+                >
+                  {g === null ? 'Off' : gapText(g)}
+                </button>
+              );
+            })}
+          </div>
+          {reminderMsg && <div style={{ ...styles.info, color: 'var(--danger)' }}>{reminderMsg}</div>}
+          {!reminderMsg && !pushSupported() && (
+            <div style={styles.info}>
+              This browser can't receive notifications. On an iPhone, add Baby Logger to the Home Screen first and open it from there.
+            </div>
+          )}
+        </section>
+      )}
 
       <section style={styles.section}>
         <h3 style={styles.sectionTitle}>Family</h3>

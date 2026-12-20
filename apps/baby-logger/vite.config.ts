@@ -10,7 +10,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icon.svg'],
+      includeAssets: ['icon.svg', 'badge-96.png'],
       manifest: {
         name: 'Baby Logger',
         short_name: 'Baby Logger',
@@ -27,6 +27,7 @@ export default defineConfig({
         ],
       },
       workbox: {
+        importScripts: [`${base}push-sw.js`],
         navigateFallback: `${base}index.html`,
         runtimeCaching: [
           {

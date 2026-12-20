@@ -3,6 +3,10 @@ import { SOURCES, pctText, type WeightCheck } from '../lib/guidance';
 import { RED_FLAGS, SAFE_SLEEP, weekGuide } from '../lib/weekGuide';
 import { babyAge } from '../lib/eventEdit';
 import { shortDate } from '../lib/eventTime';
+import { datedSchedule, EPI_SOURCE, HEXAVALENT_NOTE, inDaysText } from '../lib/vaccines';
+import { NAPPY_SOURCE } from '../lib/pooColour';
+import { NICE_SOURCE, type GrowthCheck } from '../lib/growth';
+import { WFA_GIRLS_SOURCE } from '../lib/whoWfaGirls.meta';
 
 // The full guide: what to expect at her age, how her weight compares, safe
 // sleep, and when to get help. Red flags come first, because the moment
@@ -14,11 +18,20 @@ interface Props {
   day: number;
   todayKey: string;
   weight: WeightCheck | null;
+  growth: GrowthCheck | null;
   onClose: () => void;
 }
 
-export default function GuideSheet({ name, birthDate, day, todayKey, weight, onClose }: Props) {
+/** "29 Jan · in 6 weeks", "18 Jun 2028". The year only when it isn't this one. */
+function visitWhen(date: string, inDays: number, isNext: boolean, todayKey: string): string {
+  const year = date.slice(0, 4) === todayKey.slice(0, 4) ? '' : ` ${date.slice(0, 4)}`;
+  return `${shortDate(date)}${year}${isNext ? ` · ${inDaysText(inDays)}` : ''}`;
+}
+
+export default function GuideSheet({ name, birthDate, day, todayKey, weight, growth, onClose }: Props) {
   const week = weekGuide(day);
+  const visits = datedSchedule(birthDate, todayKey);
+  const nextKey = visits.find((v) => v.key !== 'birth' && v.inDays >= 0)?.key ?? null;
   const who = name ? name.split(' ')[0] : 'Baby';
 
   // Android's back button closes the sheet instead of leaving the app: the
@@ -69,8 +82,44 @@ export default function GuideSheet({ name, birthDate, day, todayKey, weight, onC
             </p>
           )}
           <p style={styles.p}>{weight.message}</p>
+          {growth && growth.status !== 'info' && <p style={styles.p}>{growth.message}</p>}
+          <p style={styles.small}>Tap Growth at the top for her chart against the WHO curves.</p>
         </section>
       )}
+
+      <section style={styles.card}>
+        <h3 style={styles.h3}>Vaccinations</h3>
+        <p style={styles.small}>
+          South Africa's public schedule, dated from her birthday. Take her Road-to-Health booklet to every
+          visit; the clinic records what she was given there, and may book a day or two either side.
+        </p>
+        {visits.map((v) => {
+          const past = v.inDays < 0;
+          const isNext = v.key === nextKey;
+          return (
+            <div key={v.key} style={{ ...styles.visit, ...(past ? styles.visitPast : {}), ...(isNext ? styles.visitNext : {}) }}>
+              <div style={styles.visitHead}>
+                <strong>{v.age}</strong>
+                <span>{v.key === 'birth' ? 'given in hospital' : visitWhen(v.date, v.inDays, isNext, todayKey)}</span>
+              </div>
+              <div style={styles.visitList}>{v.vaccines.join(' · ')}</div>
+            </div>
+          );
+        })}
+        <p style={styles.small}>{HEXAVALENT_NOTE} A mild fever or a sore leg for a day or two afterwards is common.</p>
+      </section>
+
+      <section style={styles.card}>
+        <h3 style={styles.h3}>What's in the nappy</h3>
+        <ul style={styles.ul}>
+          <li><strong>First 1–2 days:</strong> black or dark green, sticky meconium.</li>
+          <li><strong>Days 3–4:</strong> changing, greenish then lighter.</li>
+          <li><strong>From about day 4:</strong> yellow or mustard, runny, at least 2 a day. Formula makes it firmer and browner.</li>
+          <li><strong>Pale, chalky or creamy:</strong> keep the nappy and call your midwife, clinic or doctor today. It can be a sign of jaundice.</li>
+          <li><strong>Red or blood in it:</strong> talk to your doctor or clinic.</li>
+        </ul>
+        <p style={styles.small}>Pick a colour when you log a dirty nappy and the main screen will say if it's one to mention.</p>
+      </section>
 
       <section style={styles.card}>
         <h3 style={styles.h3}>Safe sleep, every sleep</h3>
@@ -84,7 +133,7 @@ export default function GuideSheet({ name, birthDate, day, todayKey, weight, onC
           clinic and doctor know her. The numbers come from:
         </p>
         <ul style={{ ...styles.ul, fontSize: '0.75rem' }}>
-          {Object.values(SOURCES).map((s) => (
+          {[...Object.values(SOURCES), EPI_SOURCE, WFA_GIRLS_SOURCE, NICE_SOURCE, NAPPY_SOURCE].map((s) => (
             <li key={s.url}><a href={s.url} target="_blank" rel="noreferrer" style={styles.link}>{s.name}</a></li>
           ))}
         </ul>
@@ -118,4 +167,9 @@ const styles: Record<string, React.CSSProperties> = {
   small: { fontSize: '0.75rem', color: 'var(--muted)', lineHeight: 1.4, margin: '0 0 6px' },
   tel: { color: 'var(--accent)', fontWeight: 700 },
   link: { color: 'var(--accent)' },
+  visit: { padding: '7px 0', borderTop: '1px solid var(--border)', fontSize: '0.85rem' },
+  visitPast: { opacity: 0.55 },
+  visitNext: { borderLeft: '3px solid var(--accent)', paddingLeft: 8 },
+  visitHead: { display: 'flex', justifyContent: 'space-between', gap: 8 },
+  visitList: { fontSize: '0.78rem', color: 'var(--muted)', marginTop: 2 },
 };

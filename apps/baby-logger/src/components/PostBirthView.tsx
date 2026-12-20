@@ -24,6 +24,9 @@ import { groupByDay } from '../lib/days';
 import { babyAge } from '../lib/eventEdit';
 import { dayKey } from '../lib/eventTime';
 import { localIsoToday } from '../lib/dates';
+import { growthCheck, type Lms } from '../lib/growth';
+import { pooNote } from '../lib/pooColour';
+import { nextVisit, VISIT_SOON_DAYS } from '../lib/vaccines';
 
 // recharts is about half of this app's JavaScript and only the growth chart
 // uses it. Loading it on demand keeps it off the 3am cold start; the service
@@ -58,6 +61,15 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
   const [weights, setWeights] = useState<WeightEvent[]>([]);
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [modal, setModal] = useState<Modal>(null);
+  // The WHO tables (~44 KB) load only once there is a weight to place.
+  const [who, setWho] = useState<Lms | null>(null);
+  const hasWeight = weights.length > 0 || !!baby.birth_weight_g;
+  useEffect(() => {
+    if (!hasWeight || !baby.birth_date || who) return;
+    let alive = true;
+    import('../lib/whoWfaGirls').then((m) => { if (alive) setWho(m); }).catch(() => { /* offline and not cached: no centile */ });
+    return () => { alive = false; };
+  }, [hasWeight, baby.birth_date, who]);
   const [timelinePage, setTimelinePage] = useState(1);
   const [editing, setEditing] = useState<TimelineEvent | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -284,6 +296,10 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
   const track = day !== null ? onTrack(feeds, nappies, day, loggingSince, now) : null;
   const next = nextFeed(feeds, day, now);
   const weight = weightCheck(baby.birth_weight_g, baby.birth_date, weights);
+  const growth = who ? growthCheck(who, baby.birth_date, baby.birth_weight_g, weights) : null;
+  const poo = pooNote(nappies, baby.birth_date, now);
+  const upcoming = baby.birth_date ? nextVisit(baby.birth_date, todayKey) : null;
+  const visit = upcoming && upcoming.inDays <= VISIT_SOON_DAYS ? upcoming : null;
   const suggested = suggestedFeedType(feeds);
   const suggestedSide: Side = suggested === 'breast_right' ? 'right' : 'left';
   const totalEvents = feeds.length + sleeps.length + nappies.length + weights.length;
@@ -306,8 +322,11 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
 
       <div style={styles.content}>
         <SummaryCards feeds={feeds} sleeps={sleeps} nappies={nappies} />
-        {(track || next || weight) && (
-          <GuidePanel track={track} next={next} weight={weight} now={now} onOpenGuide={() => setModal('guide')} />
+        {(track || next || weight || poo || visit) && (
+          <GuidePanel
+            track={track} next={next} weight={weight} growth={growth} poo={poo} visit={visit}
+            now={now} onOpenGuide={() => setModal('guide')}
+          />
         )}
         <Timeline
           groups={groups}
@@ -351,6 +370,7 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
           day={day}
           todayKey={todayKey}
           weight={weight}
+          growth={growth}
           onClose={() => setModal(null)}
         />
       )}
@@ -391,7 +411,10 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
       )}
       {modal === 'growth' && (
         <Suspense fallback={null}>
-          <GrowthChart weights={weights} onClose={() => setModal(null)} />
+          <GrowthChart
+            weights={weights} birthDate={baby.birth_date} birthWeightG={baby.birth_weight_g}
+            onClose={() => setModal(null)}
+          />
         </Suspense>
       )}
     </div>

@@ -248,6 +248,36 @@ an "on track" panel and a Guide page. Four things in it are load-bearing:
   minutes of the previous one ending, such as a second side or a top-up,
   count as one feed, the way the guidance counts feeds.
 
+Since December 2026 it also has **vaccination dates, a growth chart, poo
+colour and "feed due" pushes**:
+
+- **Vaccinations** are South Africa's public schedule, row for row from the
+  PHC Standard Treatment Guidelines ch. 13 (v1.1, Dec 2024), dated from the
+  birth date (`lib/vaccines.ts`). The app keeps **no record of jabs given**
+  and never says one was missed: the Road-to-Health booklet is the record.
+  The main screen mentions a visit only within 7 days of it.
+- **The growth chart** plots weigh-ins on the WHO girls' weight-for-age
+  curves. `lib/whoWfaGirls.ts` is WHO's own L, M, S table by day, generated
+  from their expanded tables and not hand-edited; a test holds the drawn
+  centiles to WHO's printed ones to the gram. It is ~44 KB and loads lazily
+  (the chart, and a dynamic import for the main screen's centile), so keep
+  it out of static imports; its citation lives in `whoWfaGirls.meta.ts` for
+  that reason. A fall across centile lines is flagged only by NICE NG75's
+  thresholds and only after the first 3 weeks, when the weight check stops.
+- **Poo colour** is an optional `nappy_events.colour`
+  (`supabase/nappy_colour.sql`; a wet nappy cannot carry one). Pale and red
+  are flagged at once, meconium from day 5 (`lib/pooColour.ts`).
+- **"Feed due" pushes**: each phone picks a gap (2–4 h) in Settings and gets
+  one push per feed once that long has passed since the start of the last
+  sitting (`supabase/functions/send-baby-feed-reminders`, every 10 minutes;
+  the rules in its `due.ts`, which the app's vitest also imports). The table
+  `baby_push_subs` is written only by three definer RPCs that require
+  `is_household_member()`; the API roles have no privilege on it, and it is
+  in the volume guard (`supabase/push.sql`, tested with the colour column by
+  `tooling/test-baby-logger.sh`). Its own VAPID keypair, in Vault as
+  `baby_vapid_private_key`. Those three RPCs add authenticated-executable
+  definer lints to the advisor count; that is expected.
+
 ### What the apps are, where the name misleads
 
 Most are what they sound like. Two are not:
@@ -340,7 +370,7 @@ schema change lands in the same database as everything else.
 | marvel-watch | `marvel_*` | `sync-marvel`, `send-marvel-reminders` | `marvel-tmdb-sync`, `marvel-push-reminders`, `marvel-prune-*` |
 | meal-prep | `mealprep_*` | `send-mealprep-reminder` | `mealprep-prep-reminder` |
 | workout-plan | `workout_*` (personal tables household-only: `household_access.sql`) | — | — |
-| baby-logger | `babies`, `feed_events`, `sleep_events`, `nappy_events`, `weight_events`, `profiles`, `household_allowlist` (+ signup trigger on `auth.users`) | — | — |
+| baby-logger | `babies`, `feed_events`, `sleep_events`, `nappy_events`, `weight_events`, `profiles`, `household_allowlist` (+ signup trigger on `auth.users`), `baby_push_subs` | `send-baby-feed-reminders` | `baby-feed-reminders` |
 | glovebox | `glovebox_*` | `send-glovebox-reminders` | `glovebox-reminders` |
 | price-watch | `pricewatch_*` | `sync-pricewatch` (daily sync, and `{"mode":"match"}`), `notify-pricewatch`, `search-pricewatch` | `pricewatch-sync`, `pricewatch-notify`, `pricewatch-match` |
 | dashboard (hub) | `dashboard_push_subs` | `send-morning-digest` | `dashboard-morning-digest` |
@@ -437,7 +467,7 @@ schedule them explicitly, once.
 
 Every function runs with `verify_jwt` off, because pg_cron has no user JWT to
 send. Until October 2026 they also checked nothing, so anyone who found a URL
-could run any sync or sender as often as they liked. **The ten cron-driven
+could run any sync or sender as often as they liked. **The eleven cron-driven
 functions now answer 403 unless the request carries `x-cron-secret`.**
 
 - The secret is generated in Vault (`cron_secret`) and never leaves the

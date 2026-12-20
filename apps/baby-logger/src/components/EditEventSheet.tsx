@@ -4,6 +4,8 @@ import { cleanNotes, feedDetails, isBreast, parseWeight, sleepProblem } from '..
 import { fromLocalInput, timeProblem, toLocalInput } from '../lib/eventTime';
 import { localIsoToday } from '../lib/dates';
 import type { EventTable, FeedEvent, NappyEvent, TimelineEvent } from '../types';
+import ColourPicker from './ColourPicker';
+import { isPooColour, type PooColour } from '../lib/pooColour';
 
 // Tap a timeline entry to fix it or remove it. Everything goes through the
 // offline queue like a new log, so a correction made in a dead spot is not
@@ -71,6 +73,8 @@ export default function EditEventSheet({ event, loggedBy, onClose, onSaved, onDe
     event.type === 'feed' && event.data.amount_ml != null ? String(event.data.amount_ml) : '');
   const [nappyType, setNappyType] = useState<NappyEvent['nappy_type']>(
     event.type === 'nappy' ? event.data.nappy_type : 'wet');
+  const [colour, setColour] = useState<PooColour | null>(
+    event.type === 'nappy' && isPooColour(event.data.colour) ? event.data.colour : null);
   const [start, setStart] = useState(() => {
     switch (event.type) {
       case 'feed': return toLocalInput(event.data.started_at);
@@ -128,7 +132,12 @@ export default function EditEventSheet({ event, loggedBy, onClose, onSaved, onDe
         const at = editedTime(event.data.logged_at, start);
         const problem = timeProblem(at);
         if (problem || !at) return { error: problem ?? 'Choose a time.' };
-        return { patch: { nappy_type: nappyType, logged_at: at, notes: note } };
+        // Only a dirty nappy carries a colour (the column refuses one on wet).
+        // Sent only when it was used or is being set, so a phone running an
+        // older copy of the app never sends a column it doesn't know.
+        const c = nappyType === 'wet' ? null : colour;
+        const colourPatch = c !== null || event.data.colour ? { colour: c } : {};
+        return { patch: { nappy_type: nappyType, logged_at: at, notes: note, ...colourPatch } };
       }
       case 'weight': {
         const w = parseWeight(grams);
@@ -224,6 +233,14 @@ export default function EditEventSheet({ event, loggedBy, onClose, onSaved, onDe
                 </button>
               ))}
             </div>
+            {nappyType !== 'wet' && (
+              // Not a <Field>: that is a <label>, and tapping its text would
+              // press the first swatch.
+              <div style={styles.field}>
+                <span style={styles.fieldLabel}>Poo colour (optional)</span>
+                <ColourPicker value={colour} onChange={setColour} />
+              </div>
+            )}
             <Field label="When">
               <input type="datetime-local" value={start} max={toLocalInput(new Date())} onChange={(e) => setStart(e.target.value)} style={styles.input} />
             </Field>
