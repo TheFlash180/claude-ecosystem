@@ -61,6 +61,26 @@ jobs:
       - name: Typecheck edge functions
         run: npm run check:functions
 
+  # Baby Logger in a real browser with its server slow, broken or gone. The
+  # faults this covers all passed the unit tests. Like `functions`, the deploy
+  # does not wait for it; the PR shows it red.
+  baby-offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      # Global, so it stays out of the lockfile and the script finds it the
+      # same way as in the dev container.
+      - name: Install the browser
+        run: npm install -g playwright@1.63.0 && playwright install --with-deps --only-shell chromium
+      - name: Test Baby Logger on a bad signal
+        run: npm run test:baby-offline
+
   deploy:
     needs: build
     # A PR gets the checks, never the live site.

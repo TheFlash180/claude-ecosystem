@@ -202,6 +202,32 @@ counted shop. The rules that make it trustworthy, all deliberate:
   opens on the other side (`lib/feedSummary.ts`). The hub's newborn card has
   its own copy of those rules in `today.ts` — keep the two in step.
 
+**A bad signal must never lose, hide or invent anything** (24 December 2026).
+Each rule here replaces a fault that passed every unit test.
+`npm run test:baby-offline` replays them in a real browser against a fake
+server, and CI runs it on every pull request:
+
+- **"No session" is not "signed out".** supabase-js reports no session when
+  the hourly token runs out and there is no signal to renew it, which put the
+  login screen up in a dead spot. `lib/session.ts` tells the two apart by what
+  is stored on the phone. Only `kind: 'out'` may show the login screen.
+- **The app opens on what the phone last read** (`lib/household.ts`,
+  `lib/snapshot.ts`), then asks the server. A failed read changes nothing on
+  screen, and **the app never creates a baby or a profile**: one 503 used to
+  insert blank babies and show the pregnancy screen.
+- **An entry leaves the queue only when the server has it**, or when the server
+  says the row itself is wrong (`isRefusal`), and then it is set aside and
+  shown with Try again and Remove. Everything else waits, 5xx, 429 and
+  signed-out included. An insert that turns out to be there already counts as
+  saved.
+- **Old rows say how old they are.** This app's service worker does not cache
+  Supabase replies like the others do: it answered slow reads with old rows
+  that looked current. The snapshot carries its read time, and the screen
+  gives it whenever a read is slow or fails.
+- **A sync must not remount the view**; it closed open forms mid-entry.
+- After a failed token renewal supabase-js waits up to a minute before the
+  next, so syncing can lag the signal by that long. Nothing is lost meanwhile.
+
 Since December 2026 every entry can be **corrected or removed**: tap it in the
 timeline (`EditEventSheet.tsx`). No schema change was needed, because the
 `household members` policy already allows update and delete. Four things in it
@@ -640,7 +666,9 @@ exactly what a naive lean-protein filter would surface first.
   in that order. Run both before pushing. CI's `functions` job runs
   `npm run check:functions`, a `deno check` of every edge function: their
   deploy never typechecks, so this is the only thing that does. Run it too
-  when you touch `supabase/functions/**`.
+  when you touch `supabase/functions/**`. Its `baby-offline` job runs
+  `npm run test:baby-offline` (about 40 seconds): run it when you touch Baby
+  Logger's loading, sign-in, queue or service worker.
 - **Every schema change ships with its rollback** (foundation audit EC-09):
   a `.down.sql` next to the change that restores the state before it, and a
   throwaway-Postgres test that applies the change, rolls it back and applies

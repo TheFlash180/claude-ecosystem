@@ -1,7 +1,12 @@
 import React, { useState } from 'react';
 import { supabase } from '../lib/supabase';
 
-export default function AuthScreen() {
+interface Props {
+  /** Entries logged on this phone that have not reached the server. */
+  waiting: number;
+}
+
+export default function AuthScreen({ waiting }: Props) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -24,6 +29,11 @@ export default function AuthScreen() {
         <div style={{ fontSize: 48, marginBottom: 8 }}>&#127769;</div>
         <h1 style={styles.title}>Baby Logger</h1>
         <p style={styles.subtitle}>Sign in to continue</p>
+        {waiting > 0 && (
+          <p style={{ ...styles.subtitle, color: 'var(--text)' }}>
+            {waiting === 1 ? '1 entry is' : `${waiting} entries are`} safe on this phone and will sync once you sign in.
+          </p>
+        )}
 
         <form onSubmit={handleSubmit} style={styles.form}>
           <input

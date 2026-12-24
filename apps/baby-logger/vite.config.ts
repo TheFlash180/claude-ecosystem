@@ -29,13 +29,9 @@ export default defineConfig({
       workbox: {
         importScripts: [`${base}push-sw.js`],
         navigateFallback: `${base}index.html`,
-        runtimeCaching: [
-          {
-            urlPattern: /^https:\/\/.*\.supabase\.co\/.*/,
-            handler: 'NetworkFirst',
-            options: { cacheName: 'supabase', networkTimeoutSeconds: 5 },
-          },
-        ],
+        // No caching of Supabase replies here, unlike the other apps: a slow
+        // request used to be answered with an old one that looked current.
+        // The app keeps its own copy, with its age (src/lib/snapshot.ts).
       },
     }),
   ],

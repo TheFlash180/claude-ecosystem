@@ -1,29 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from './lib/supabase';
-import { flushQueue, queueLength, QUEUE_EVENT } from './lib/eventQueue';
+import {
+  discardRejected, flushQueue, queueLength, QUEUE_EVENT, rejectedOps, retryRejected,
+} from './lib/eventQueue';
+import {
+  clearHousehold, loadHousehold, savedHousehold, saveHousehold, type Household,
+} from './lib/household';
+import { sessionState, storedUserId } from './lib/session';
+import { clearCachedReplies, dropStoredSnapshot, snapshotTime } from './lib/snapshot';
 import { nightActive, NIGHT_PREF_EVENT, readNightPref } from './lib/night';
-import type { Baby, UserProfile } from './types';
+import type { Baby } from './types';
 import AuthScreen from './components/AuthScreen';
 import PreBirthView from './components/PreBirthView';
 import PostBirthView from './components/PostBirthView';
-import type { Session } from '@supabase/supabase-js';
 
-type AppState = 'loading' | 'auth' | 'pre-birth' | 'post-birth';
+/** What to show while there is no household to show. */
+type Gate = 'loading' | 'unreachable' | 'auth' | 'no-access';
 
 /** How often a queued event is retried while the phone claims to be online. */
 const RETRY_MS = 15_000;
-
-// The profiles table (see household_allowlist) requires owner_key — map it from
-// the email so the fallback insert below can never violate its NOT NULL.
-const OWNER_KEYS: Record<string, string> = {
-  'rickust18@gmail.com': 'rickus',
-  'anjonemaritz01@gmail.com': 'anjone',
-};
-
-const KNOWN_USERS: Record<string, string> = {
-  'rickust18@gmail.com': 'Rickus',
-  'anjonemaritz01@gmail.com': 'Anjoné',
-};
 
 const globalStyles = `
   :root {
@@ -86,22 +81,27 @@ const globalStyles = `
 `;
 
 export default function App() {
-  const [state, setState] = useState<AppState>('loading');
-  const [session, setSession] = useState<Session | null>(null);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [baby, setBaby] = useState<Baby | null>(null);
+  // Opens on what this phone last read, before any request: at 3am the buttons
+  // are there at once, signal or not. The server's answer replaces it.
+  const [household, setHousehold] = useState<Household | null>(() => savedHousehold(storedUserId()));
+  const [gate, setGate] = useState<Gate>('loading');
   const [online, setOnline] = useState(navigator.onLine);
   const [pendingSync, setPendingSync] = useState(queueLength());
-  const [refreshNonce, setRefreshNonce] = useState(0);
+  const [rejected, setRejected] = useState(() => rejectedOps().length);
 
   useEffect(() => {
-    const onQueueChange = () => setPendingSync(queueLength());
+    const onQueueChange = () => {
+      setPendingSync(queueLength());
+      setRejected(rejectedOps().length);
+    };
     window.addEventListener(QUEUE_EVENT, onQueueChange);
     return () => window.removeEventListener(QUEUE_EVENT, onQueueChange);
   }, []);
 
   // Flush queued offline events on start-up and whenever we come back
-  // online; remount the views afterwards so they show the synced rows.
+  // online. The view follows the queue by itself (QUEUE_EVENT). It used to be
+  // remounted here, which closed whatever form was open and lost what had
+  // been typed in it.
   //
   // Coming back online is not enough on its own. On a weak signal the phone
   // still reports itself online while requests die, so a feed is queued with
@@ -109,14 +109,12 @@ export default function App() {
   // and absent from the other, until the app was restarted. While anything is
   // waiting, retry on a timer and whenever the app is brought back to the
   // front. flushQueue guards against overlapping runs.
+  // Signed out, there is nothing to send as; signing in starts it.
   const hasPending = pendingSync > 0;
+  const signedIn = household !== null;
   useEffect(() => {
-    if (!online) return;
-    const flush = () => {
-      void flushQueue().then((n) => {
-        if (n > 0) setRefreshNonce((x) => x + 1);
-      });
-    };
+    if (!online || !signedIn) return;
+    const flush = () => { void flushQueue(); };
     flush();
     if (!hasPending) return;
     const t = setInterval(flush, RETRY_MS);
@@ -128,7 +126,7 @@ export default function App() {
       clearInterval(t);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [online, hasPending]);
+  }, [online, hasPending, signedIn]);
 
   useEffect(() => {
     const style = document.createElement('style');
@@ -169,89 +167,89 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
-    const sb = supabase();
-    sb.auth.getSession().then(({ data }) => {
-      setSession(data.session);
-      if (data.session) void setup(data.session);
-      else setState('auth');
-    });
-
-    const { data: { subscription } } = sb.auth.onAuthStateChange((_event, s) => {
-      setSession(s);
-      if (s) void setup(s);
-      else {
-        setProfile(null);
-        setBaby(null);
-        setState('auth');
+  // Who is signed in, and which baby. Only a clean answer changes the screen:
+  // "could not find out" keeps what is there and tries again.
+  const confirmed = useRef(false);
+  const checking = useRef(false);
+  const checkAgain = useRef(false);
+  const check = useCallback(async () => {
+    if (checking.current) { checkAgain.current = true; return; }
+    checking.current = true;
+    checkAgain.current = false;
+    try {
+      const auth = await sessionState();
+      if (auth.kind === 'out') {
+        confirmed.current = true;
+        signedOut();
+        return;
       }
-    });
-
-    return () => subscription.unsubscribe();
+      const r = auth.kind === 'in' ? await loadHousehold(auth.session) : { kind: 'failed' as const };
+      // Signed out, or in as someone else, while that was being read.
+      if (auth.kind === 'in' && storedUserId() !== auth.session.user.id) {
+        checkAgain.current = true;
+        return;
+      }
+      if (r.kind === 'ok') {
+        confirmed.current = true;
+        saveHousehold(r.household);
+        setHousehold(r.household);
+      } else if (r.kind === 'no-access') {
+        confirmed.current = true;
+        setHousehold(null);
+        setGate('no-access');
+      } else {
+        confirmed.current = false;
+        setGate('unreachable');
+      }
+    } finally {
+      checking.current = false;
+      if (checkAgain.current) void check();
+    }
   }, []);
 
-  async function setup(s: Session) {
-    const sb = supabase();
-    const userId = s.user.id;
-    const email = s.user.email ?? '';
-
-    const { data: existingProfile } = await sb
-      .from('profiles')
-      .select('*')
-      .eq('id', userId)
-      .single();
-
-    let prof: UserProfile;
-    if (existingProfile) {
-      prof = existingProfile;
-    } else {
-      const displayName = KNOWN_USERS[email] ?? email.split('@')[0];
-      const { data: newProfile, error } = await sb
-        .from('profiles')
-        .insert({
-          id: userId,
-          display_name: displayName,
-          owner_key: OWNER_KEYS[email.toLowerCase()] ?? 'rickus',
-        })
-        .select()
-        .single();
-      if (error || !newProfile) {
-        setState('auth');
-        return;
-      }
-      prof = newProfile;
-    }
-    setProfile(prof);
-
-    const { data: babyData } = await sb
-      .from('babies')
-      .select('*')
-      .limit(1)
-      .single();
-
-    let b: Baby;
-    if (babyData) {
-      b = babyData;
-    } else {
-      const { data: newBaby, error } = await sb
-        .from('babies')
-        .insert({ due_date: '2026-12-17' })
-        .select()
-        .single();
-      if (error || !newBaby) {
-        setState('auth');
-        return;
-      }
-      b = newBaby;
-    }
-    setBaby(b);
-    setState(b.birth_date ? 'post-birth' : 'pre-birth');
+  function signedOut() {
+    setHousehold(null);
+    setGate('auth');
+    clearHousehold();
+    dropStoredSnapshot(true);
+    void clearCachedReplies();
   }
+
+  useEffect(() => {
+    void check();
+    const { data: { subscription } } = supabase().auth.onAuthStateChange((event) => {
+      // Not INITIAL_SESSION: it reports "no session" for a token that merely
+      // could not be renewed, and check() above tells those apart.
+      if (event === 'SIGNED_OUT') {
+        if (storedUserId() === null) signedOut();
+      } else if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
+        // After this callback returns: the library is still inside its own
+        // update here, and asking it for the session waits on that.
+        setTimeout(() => {
+          setGate((g) => (g === 'auth' ? 'loading' : g));
+          void check();
+          // Straight away: after a failed renewal the library waits up to a
+          // minute before the next, and entries have waited through that.
+          void flushQueue();
+        }, 0);
+      }
+    });
+    const again = () => { if (!confirmed.current && document.visibilityState === 'visible') void check(); };
+    const t = setInterval(again, RETRY_MS);
+    window.addEventListener('online', again);
+    document.addEventListener('visibilitychange', again);
+    return () => {
+      subscription.unsubscribe();
+      clearInterval(t);
+      window.removeEventListener('online', again);
+      document.removeEventListener('visibilitychange', again);
+    };
+  }, [check]);
 
   // The other phone setting the birth date (or renaming the baby) switches
   // this one over too, rather than leaving it on the pregnancy countdown
   // until someone thinks to reload on the one day that matters most.
-  const babyId = baby?.id;
+  const babyId = household?.baby.id;
   useEffect(() => {
     if (!babyId) return;
     const sb = supabase();
@@ -267,20 +265,46 @@ export default function App() {
   }, [babyId]);
 
   function handleBabyUpdate(b: Baby) {
-    setBaby(b);
-    setState(b.birth_date ? 'post-birth' : 'pre-birth');
+    setHousehold((h) => {
+      if (!h) return h;
+      const next = { ...h, baby: b };
+      saveHousehold(next);
+      return next;
+    });
   }
 
   async function handleSignOut() {
     await supabase().auth.signOut();
   }
 
-  if (state === 'loading') {
+  if (!household && gate !== 'auth') {
     return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100dvh' }}>
+      <div style={{
+        display: 'flex', flexDirection: 'column', gap: 16, alignItems: 'center', justifyContent: 'center',
+        minHeight: '100dvh', padding: 24, textAlign: 'center',
+      }}>
         <div style={{ color: 'var(--accent)', fontFamily: 'var(--font-display)', fontSize: '1.2rem' }}>
-          Loading...
+          {gate === 'loading' ? 'Loading...'
+            : gate === 'unreachable' ? "Can't reach the server"
+              : "This account can't see the baby log"}
         </div>
+        {gate === 'unreachable' && (
+          <>
+            <p style={{ margin: 0, maxWidth: 320, lineHeight: 1.5 }}>
+              You're still signed in. This phone needs a connection once before it can open without one.
+              It keeps trying by itself.
+            </p>
+            <button type="button" onClick={() => { setGate('loading'); void check(); }} style={gateBtn}>Try again</button>
+          </>
+        )}
+        {gate === 'no-access' && (
+          <>
+            <p style={{ margin: 0, maxWidth: 320, lineHeight: 1.5 }}>
+              It's signed in, but it isn't one of this household's accounts.
+            </p>
+            <button type="button" onClick={() => void handleSignOut()} style={gateBtn}>Sign out</button>
+          </>
+        )}
       </div>
     );
   }
@@ -301,7 +325,7 @@ export default function App() {
             : 'Offline — new events are saved on this phone and sync later'}
         </div>
       )}
-      {online && pendingSync > 0 && (
+      {online && signedIn && pendingSync > 0 && (
         <div style={{
           background: 'var(--sleep)',
           color: '#121018',
@@ -310,24 +334,43 @@ export default function App() {
           fontSize: '0.75rem',
           fontWeight: 600,
         }}>
-          Syncing {pendingSync} saved event{pendingSync === 1 ? '' : 's'}…
+          {pendingSync} saved event{pendingSync === 1 ? '' : 's'} on this phone, waiting to sync
         </div>
       )}
-      {state === 'auth' && <AuthScreen />}
-      {state === 'pre-birth' && baby && profile && session && (
+      {rejected > 0 && (
+        <div role="alert" style={{
+          background: 'var(--surface)', borderBottom: '1px solid var(--danger)',
+          padding: '10px 16px', fontSize: '0.85rem', lineHeight: 1.5,
+        }}>
+          The server refused {rejected === 1 ? 'a saved change' : `${rejected} saved changes`}: {refusedText()}.
+          {' '}Try again, or remove {rejected === 1 ? 'it' : 'them'} and log {rejected === 1 ? 'it' : 'them'} again.
+          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+            <button
+              type="button" style={gateBtn}
+              onClick={() => { retryRejected(); void flushQueue(); }}
+            >Try again</button>
+            <button
+              type="button" style={gateBtn}
+              onClick={() => { if (window.confirm('Remove from this phone for good?')) discardRejected(); }}
+            >Remove</button>
+          </div>
+        </div>
+      )}
+      {!household && <AuthScreen waiting={pendingSync} />}
+      {household && !household.baby.birth_date && (
         <PreBirthView
-          baby={baby}
-          displayName={profile.display_name}
+          baby={household.baby}
+          displayName={household.profile.display_name}
           onBabyUpdate={handleBabyUpdate}
           onSignOut={handleSignOut}
         />
       )}
-      {state === 'post-birth' && baby && profile && session && (
+      {household?.baby.birth_date && (
         <PostBirthView
-          key={refreshNonce}
-          baby={baby}
-          displayName={profile.display_name}
-          userId={session.user.id}
+          key={household.baby.id}
+          baby={household.baby}
+          displayName={household.profile.display_name}
+          userId={household.userId}
           onBabyUpdate={handleBabyUpdate}
           onSignOut={handleSignOut}
         />
@@ -335,3 +378,22 @@ export default function App() {
     </div>
   );
 }
+
+const TABLE_NAMES: Record<string, string> = {
+  feed_events: 'feed', sleep_events: 'sleep', nappy_events: 'nappy', weight_events: 'weight',
+};
+
+/** "feed 14:05, nappy 15:10": enough to know which ones to log again. */
+function refusedText(): string {
+  return rejectedOps().map((op) => {
+    const when = op.payload.started_at ?? op.payload.logged_at ?? op.payload.created_at ?? op.queuedAt;
+    const at = Date.parse(String(when));
+    return `${TABLE_NAMES[op.table] ?? 'entry'}${Number.isNaN(at) ? '' : ` ${snapshotTime(at, Date.now())}`}`;
+  }).join(', ');
+}
+
+const gateBtn: React.CSSProperties = {
+  background: 'none', border: '1px solid var(--border)', borderRadius: 'var(--radius)',
+  color: 'var(--accent)', padding: '10px 16px', fontSize: '0.9rem', cursor: 'pointer',
+  fontFamily: 'var(--font-body)', minHeight: 44,
+};
