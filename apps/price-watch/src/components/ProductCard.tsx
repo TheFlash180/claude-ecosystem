@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import {
-  ArrowDownToLine, Bell, Check, ChevronRight, ExternalLink, Link2, Package, Store, Trash2,
+  ArrowDownToLine, Bell, Check, ChevronRight, ExternalLink, Link2, Package, Search, Store, Trash2,
   TrendingDown, TrendingUp, X,
 } from 'lucide-react';
+import { amazonSearchUrl } from '../lib/amazon';
 import { P, shopName, type TrackedProduct } from '../lib/config';
 import { currentBest, others, seriesFor, unreadable } from '../lib/compare';
 import {
@@ -433,6 +434,15 @@ export function ProductCard({ item, standing, onSetTarget, onRemove, onOpenHisto
             {multiShop ? `Open ${shopName(buyAt.retailer)}` : 'Open'}
           </a>
         )}
+
+        <a
+          href={amazonSearchUrl(product.title, product.brand)}
+          target="_blank" rel="noopener noreferrer"
+          style={{ ...btn(P.sub, false), textDecoration: 'none' }}
+        >
+          <Search size={13} />
+          Check Amazon
+        </a>
 
         {!linking && (
           <button onClick={() => setLinking(true)} style={btn(P.sub, false)} aria-label="Add this product at another shop">

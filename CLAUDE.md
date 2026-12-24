@@ -904,3 +904,11 @@ exactly what a naive lean-protein filter would surface first.
   `is_add_to_cart_available` is false because you must pick a size — reading
   that as "out of stock" silently suppresses alerts for ~40% of results.
 - Makro is behind PerimeterX with a CAPTCHA. Not a target.
+- Amazon.co.za is not a target either. On 24 December 2026 it answered four of
+  five product pages with its robot check when asked from Supabase, where the
+  sync runs, and answered search with a challenge page or nothing. The fifth
+  page was a marketplace seller's price, which the household does not want
+  counted (Amazon's own only). Its official API needs an affiliate account
+  with 10 sales in 30 days. The results of the November probe were not kept.
+  Each card's "Check Amazon" button only opens a search there for the person
+  to read (`lib/amazon.ts`); nothing fetches or counts it.

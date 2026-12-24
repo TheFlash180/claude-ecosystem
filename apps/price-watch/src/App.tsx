@@ -275,6 +275,10 @@ export default function App() {
                 onAddLink={onAddLink}
               />
             ))}
+            <p style={{ margin: '4px 4px 0', fontSize: 11.5, color: P.muted, lineHeight: 1.5 }}>
+              Check Amazon opens a search there. Price Watch cannot read Amazon's prices, so look for the exact
+              product, sold by Amazon itself, before you compare.
+            </p>
           </div>
         )}
       </main>
