@@ -344,7 +344,9 @@ const CASES = {
     await p.logNappy();
     await p.sees('waiting to sync');
     await p.expireToken();
-    s.mode = { refreshStatus: 400 };
+    // Entries stay refused: a retry already on its way would otherwise land
+    // now, and leave nothing on the phone to keep.
+    s.mode = { ...s.mode, refreshStatus: 400 };
     await p.open();
     await p.sees(LOGIN, 12000);
     await p.sees('1 entry is safe on this phone');
