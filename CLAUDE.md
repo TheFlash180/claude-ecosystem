@@ -910,3 +910,5 @@ exactly what a naive lean-protein filter would surface first.
   page was a marketplace seller's price, which the household does not want
   counted (Amazon's own only). Its official API needs an affiliate account
   with 10 sales in 30 days. The results of the November probe were not kept.
+  Each card's "Check Amazon" button only opens a search there for the person
+  to read (`lib/amazon.ts`); nothing fetches or counts it.
