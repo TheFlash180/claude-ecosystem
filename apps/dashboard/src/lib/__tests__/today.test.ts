@@ -84,6 +84,11 @@ describe('sportCards', () => {
       .toEqual(['On now', 'Today 15:00']);
   });
 
+  it('names only the day while the time is not confirmed, and never says it is on', () => {
+    expect(cards(fixture({ date: '2026-09-12T10:00:00Z', timeTbc: true }))[0].when).toBe('Saturday');
+    expect(cards(fixture({ date: new Date(NOW - HOUR).toISOString(), timeTbc: true }))).toEqual([]);
+  });
+
   it('lets it go once it has a result, or two hours after the start', () => {
     expect(cards(fixture({ date: new Date(NOW - HOUR).toISOString(), result: 'W 32-17' }))).toEqual([]);
     expect(cards(fixture({ date: new Date(NOW - 2 * HOUR).toISOString() }))).toEqual([]);

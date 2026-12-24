@@ -43,6 +43,11 @@ describe('eventLines', () => {
     ]);
   });
 
+  it('says so when the time is not confirmed, rather than giving midday', () => {
+    expect(eventLines([{ ...boks, date: '2026-09-29T10:00:00Z', timeTbc: true }], TODAY, NOW))
+      .toEqual(['🏉 🇿🇦 Springboks vs 🏴 Wales · time not confirmed']);
+  });
+
   it('names a race without an opponent and caps a busy day at three', () => {
     const race = { sport: 'f1', home: 'Singapore Grand Prix', away: null, homeFlag: null, awayFlag: null };
     const hours = ['06', '07', '08', '09'];

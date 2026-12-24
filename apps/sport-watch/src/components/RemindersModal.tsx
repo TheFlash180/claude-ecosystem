@@ -1,19 +1,14 @@
 import { Bell, BellOff, X } from "lucide-react";
 import { catOf, matchTitle, S, type CatMap, type SportEvent } from "../lib/config";
-import { fmtDate, fmtTime } from "../lib/time";
-
-export const LEAD_OPTIONS = [
-  { minutes: 15, label: "15 min before" },
-  { minutes: 60, label: "1 hour before" },
-  { minutes: 180, label: "3 hours before" },
-  { minutes: 1440, label: "1 day before" },
-];
+import { LEAD_OPTIONS } from "../lib/reminders";
+import { whenText } from "../lib/time";
 
 // Popup listing every fixture with a reminder set: change how far in
 // advance the push fires, or remove the bell entirely.
 export function RemindersModal({
   events,
   cats,
+  canPush,
   leadFor,
   onLeadChange,
   onRemove,
@@ -21,6 +16,8 @@ export function RemindersModal({
 }: {
   events: SportEvent[];
   cats: CatMap;
+  /** Notifications are allowed on this phone. */
+  canPush: boolean;
   leadFor: (id: string) => number;
   onLeadChange: (ev: SportEvent, minutes: number) => void;
   onRemove: (id: string) => void;
@@ -66,7 +63,7 @@ export function RemindersModal({
 
         {events.length === 0 ? (
           <div style={{ color: S.sub, fontSize: 13.5, padding: "12px 0 16px" }}>
-            No reminders set — tap the bell on any fixture to add one.
+            No reminders set. Tap the bell on a match to add one.
           </div>
         ) : (
           events.map(ev => {
@@ -85,7 +82,7 @@ export function RemindersModal({
                     {matchTitle({ ...ev, homeFlag: "", awayFlag: "" })}
                   </div>
                   <div style={{ color: S.sub, fontSize: 12, margin: "2px 0 5px" }}>
-                    {ev.date ? `${fmtDate(ev.date)} · ${fmtTime(ev.date)}` : "Date TBC"}
+                    {whenText(ev)}
                   </div>
                   <select
                     value={leadFor(ev.id)}
@@ -93,8 +90,8 @@ export function RemindersModal({
                     aria-label={`Reminder lead time for ${ev.home}`}
                     style={{
                       background: S.bg, color: S.text, border: `1px solid ${S.border}`,
-                      borderRadius: 8, fontFamily: S.body, fontSize: 12,
-                      padding: "5px 8px",
+                      borderRadius: 8, fontFamily: S.body, fontSize: 16,
+                      padding: "7px 8px",
                     }}>
                     {LEAD_OPTIONS.map(o => (
                       <option key={o.minutes} value={o.minutes}>{o.label}</option>
@@ -119,10 +116,12 @@ export function RemindersModal({
         )}
 
         <div style={{
-          color: S.muted, fontSize: 11, paddingTop: 10,
+          color: S.muted, fontSize: 12.5, lineHeight: 1.5, paddingTop: 10,
           borderTop: `1px solid ${S.border}`,
         }}>
-          Pushes arrive at the lead time you pick, even with the app closed.
+          {canPush
+            ? "These arrive even with the app closed. A match with no confirmed time waits until it has one."
+            : "Notifications are off for this app, so none of these can reach this phone. Allow them in your phone's settings."}
         </div>
       </div>
     </div>

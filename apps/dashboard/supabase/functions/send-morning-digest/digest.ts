@@ -20,6 +20,8 @@ export interface DigestEvent {
   awayFlag: string | null;
   /** ISO instant. */
   date: string;
+  /** The day is known, the time is not: `date` is midday on it. */
+  timeTbc?: boolean;
 }
 
 export interface DigestTitle {
@@ -118,7 +120,7 @@ export function eventLines(events: DigestEvent[], today: string, now: number): s
     .filter(e => sastDay(Date.parse(e.date)) === today && Date.parse(e.date) > now)
     .sort((a, b) => Date.parse(a.date) - Date.parse(b.date))
     .slice(0, MAX_EVENTS)
-    .map(e => `${sportEmoji(e.sport)} ${fixture(e)} · ${sastTime(e.date)}`);
+    .map(e => `${sportEmoji(e.sport)} ${fixture(e)} · ${e.timeTbc ? 'time not confirmed' : sastTime(e.date)}`);
 }
 
 export function releaseLines(releases: DigestTitle[]): string[] {

@@ -11,4 +11,5 @@ export type { SessionState } from './session';
 export { PERSONAL, forgetPersonal, readAtLabel, savedAtLabel } from './lastGood';
 export { useLoad, useRetry } from './useLoad';
 export type { Load, LoadState } from './useLoad';
+export { useNow } from './useNow';
 export { LoadNotice } from './components/LoadNotice';

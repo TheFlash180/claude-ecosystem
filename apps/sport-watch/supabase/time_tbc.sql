@@ -1,0 +1,11 @@
+-- Sport Watch: a fixture whose day is known but whose time is not (December 2026).
+-- Copy of record; applied as migration sport_time_tbc, before the versions of
+-- sync-f1, sync-rugby, send-sport-reminders, sport-calendar and
+-- send-morning-digest that read or write it, and before the app that does.
+-- Rollback: time_tbc.down.sql. Test: tooling/test-sport-watch.sh.
+--
+-- World Rugby lists such a match at local midnight, and Jolpica leaves the time
+-- out, so the app showed a kick-off nobody had announced. While this is true,
+-- event_date is midday South African time on the right day: use its date, never
+-- its time. Grants and RLS are the table's own (public read, no writes).
+alter table public.sport_events add column if not exists time_tbc boolean not null default false;

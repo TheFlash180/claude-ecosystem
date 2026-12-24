@@ -119,7 +119,7 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 
 /** `mode`: dead (drops every connection), or fail(method, table) → status. */
 function startServer(app) {
-  const s = { mode: {}, errors: [], rows: structuredClone(APPS[app].rows) };
+  const s = { mode: {}, errors: [], bells: new Map(), rows: structuredClone(APPS[app].rows) };
   s.server = createServer((req, res) => {
     if (s.mode.dead) { req.socket.destroy(); return; }
     let body = '';
@@ -140,6 +140,11 @@ function startServer(app) {
           s.rows.workout_runs.unshift({ run_date: a.p_date, seconds: a.p_seconds, location: a.p_location, note: '' });
           return send(200, true);
         }
+        // Sport Watch's reminders, kept as the real server keeps them.
+        if (table === 'push_register') return send(200, true);
+        if (table === 'push_set_reminder') { const a = JSON.parse(body); s.bells.set(a.p_event_id, a.p_lead_minutes); return send(200, true); }
+        if (table === 'push_remove_reminder') return send(200, s.bells.delete(JSON.parse(body).p_event_id));
+        if (table === 'push_list_reminders') return send(200, [...s.bells].map(([event_id, lead_minutes]) => ({ event_id, lead_minutes })));
         // Row-level security: a stranger is answered with nothing, not refused.
         const stranger = HOUSEHOLD.test(table) && req.headers.authorization === 'Bearer anon';
         const rows = stranger ? [] : (s.rows[table] ?? (req.method === 'POST' ? true : []));
@@ -168,7 +173,7 @@ async function phone(browser, s, app, signedIn = APPS[app].signedIn) {
     }, [TOKEN_KEY, JSON.stringify(signIn(3600))]);
   }
   const p = {
-    page: null,
+    context, page: null,
     async open() {
       const next = await context.newPage();
       next.on('pageerror', (e) => s.errors.push(e.message));
@@ -370,6 +375,78 @@ CASES.push(['dashboard', 'the phone\'s own cars and targets show; a phone withou
   await p.sees('R480', 100);
   await p.never(['Nothing else'], 300);
   await p.shot('own');
+}]);
+
+/** Notifications allowed, with a push subscription that needs no push service. */
+const allowPush = (p) => p.context.addInitScript(() => {
+  window.Notification = class { static permission = 'granted'; static requestPermission = async () => 'granted'; };
+  const sub = { endpoint: 'https://push.example/1', toJSON: () => ({ keys: { p256dh: 'p', auth: 'a' } }) };
+  Object.defineProperty(ServiceWorkerRegistration.prototype, 'pushManager', { get: () => ({ getSubscription: async () => null, subscribe: async () => sub }) });
+});
+CASES.push(['sport-watch', 'the bell says "set" only once the server has it, and keeps trying', async (b, s) => {
+  const p = await phone(b, s, 'sport-watch');
+  await allowPush(p);
+  await p.open();
+  await p.sees('Testland');
+  s.mode = { fail: (m, t) => (t === 'push_set_reminder' ? 503 : 0) };
+  await p.tap(/Remind me about/);
+  await p.sees('Not set yet');
+  await p.never(['Reminder set'], 1000);
+  await p.sees("haven't all reached the server", 100);
+  await p.shot('bell-failed');
+  s.mode = {};
+  await p.comeBack();
+  await p.gone("haven't all reached the server", 5000);
+  if (s.bells.get('e1') !== 60) throw new Error('the reminder never reached the server');
+  await p.tap(/Show 1 reminder/);
+  s.mode = { fail: (m, t) => (t === 'push_set_reminder' ? 503 : 0) };
+  await p.page.locator('select').selectOption('1440');
+  await p.sees('Not changed yet');
+  await p.shot('reminders');
+  s.mode = {};
+  await p.open(); // closed and opened again: the change still has to arrive
+  for (let i = 0; i < 50 && s.bells.get('e1') !== 1440; i++) await wait(100);
+  if (s.bells.get('e1') !== 1440) throw new Error('the new time never reached the server');
+  await p.tap(/Remove reminder for/);
+  await p.sees('Reminder removed');
+  if (s.bells.size) throw new Error('still on the server');
+}]);
+CASES.push(['sport-watch', 'left open: coming back reads a moved kick-off, and says so when it cannot', async (b, s) => {
+  const p = await phone(b, s, 'sport-watch');
+  await p.open();
+  await p.page.clock.install();
+  await p.page.reload();
+  await p.sees('Testland');
+  s.rows.sport_events = [{ ...event, away: 'Movedland' }];
+  await p.page.clock.fastForward('02:00:00');
+  await p.comeBack();
+  await p.sees('Movedland', 3000);
+  s.mode = { fail: down };
+  await p.page.clock.fastForward('02:00:00');
+  await p.comeBack();
+  await p.sees('Showing what this phone loaded', 12000);
+  await p.sees('Movedland', 100);
+}]);
+CASES.push(['sport-watch', 'no confirmed time: no made-up one, and the F1 gap is explained', async (b, s) => {
+  const at = `${ymd(20)}T10:00:00Z`;
+  const past = { ...event, away: null, home_flag: '', event_date: iso(-9) };
+  s.rows.sport_events = [
+    { ...past, id: 'q', sport: 'f1', home: 'Old GP · Qualifying', f1_session: 'qualifying' },
+    { ...past, id: 'r', sport: 'f1', home: 'Old GP', f1_session: 'race', result: '🏆 A Winner (Team)' },
+    { ...past, id: 'm', sport: 'mma', home: 'Old fight', event_date: iso(-90) },
+    event, { ...event, id: 'e2', away: 'Fijiland', event_date: at, time_tbc: true },
+  ];
+  const p = await phone(b, s, 'sport-watch');
+  await allowPush(p);
+  await p.open();
+  await p.sees('Fijiland');
+  await p.sees('time not confirmed yet', 100);
+  await p.sees("F1 calendar isn't out yet", 100);
+  await p.sees('🏆 A Winner', 100);
+  await p.never(['12:00', 'Qualifying', 'MMA', 'Old fight'], 300);
+  await p.tap('Remind me about Springboks vs Fijiland');
+  await p.sees('It waits for the start time');
+  await p.shot('list');
 }]);
 
 let failed = 0;

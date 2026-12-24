@@ -1,11 +1,11 @@
 import {
   Baby, Clapperboard, ChefHat, Trophy, Dumbbell, Car, Tag, LayoutGrid, type LucideIcon,
 } from 'lucide-react';
+import { useNow } from '@ecosystem/shared';
 import { parseApps } from './lib/apps';
 import { Today, TODAY_CSS } from './components/Today';
 import { MorningSummary, MORNING_CSS } from './components/MorningSummary';
 import { metaFor, greeting, type IconKey } from './lib/appMeta';
-import { useNow } from './lib/useNow';
 
 // Injected by tooling/build-all.mjs: every app deployed alongside the hub.
 const APPS = parseApps(import.meta.env.VITE_APPS as string | undefined);
