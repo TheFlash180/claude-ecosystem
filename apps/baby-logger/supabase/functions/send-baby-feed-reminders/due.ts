@@ -86,3 +86,51 @@ export function message(name: string | null, sittingStart: number, latest: FeedR
   const body = `Last feed started ${agoText(now - sittingStart)} ago, at ${sastClock(sittingStart)}. ${nextText(latest)}`.trim();
   return { title: `${who} may be ready for a feed`, body };
 }
+
+export interface Action { action: string; title: string }
+
+/** The notification's buttons. `action` is the feed_type the app will log
+ *  (public/push-sw.js); the likelier side first, as in the app's own one-tap
+ *  buttons (src/lib/quickFeed.ts). Android shows two at most. */
+export function feedActions(latest: FeedRow | null): Action[] {
+  const left = { action: 'breast_left', title: 'Fed · left side' };
+  const right = { action: 'breast_right', title: 'Fed · right side' };
+  switch (latest?.feed_type) {
+    case 'breast_left': return [right, left];
+    case 'bottle': return [{ action: 'bottle', title: 'Fed · bottle' }];
+    case 'solid': return [];
+    default: return [left, right];
+  }
+}
+
+// ---- "nothing logged today" ----
+//
+// One gentle push a day to the phones that have reminders on, when a day has
+// reached midday (SAST) with no feed, nappy or sleep in it. After a week with
+// nothing at all it stops: the log is not in use, and saying so daily would
+// only be nagging.
+export const NUDGE_FROM_HOUR = 12;
+export const NUDGE_UNTIL_HOUR = 18;
+export const NUDGE_FOR_DAYS = 7;
+
+export function sastDay(ms: number): string {
+  return new Date(ms + 2 * 3600000).toISOString().slice(0, 10);
+}
+
+/** `lastLogged`: when the latest feed, nappy or sleep happened, in ms. */
+export function nudgeDue(lastLogged: number | null, lastNudgeOn: string | null, now: number): boolean {
+  if (lastLogged === null) return false;
+  const hour = new Date(now + 2 * 3600000).getUTCHours();
+  if (hour < NUDGE_FROM_HOUR || hour >= NUDGE_UNTIL_HOUR) return false;
+  const today = sastDay(now);
+  if (sastDay(lastLogged) >= today || lastNudgeOn === today) return false;
+  return now - lastLogged <= NUDGE_FOR_DAYS * 86400000;
+}
+
+export function nudgeMessage(name: string | null) {
+  const who = name?.trim().split(/\s+/)[0] || 'Baby';
+  return {
+    title: `Nothing logged for ${who} today`,
+    body: 'One tap logs the next feed. No need to fill in what was missed.',
+  };
+}

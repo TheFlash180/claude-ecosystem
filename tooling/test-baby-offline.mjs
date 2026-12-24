@@ -154,6 +154,24 @@ async function phone(browser, s, token = 3600) {
     },
     tap: (name) => p.page.getByRole('button', { name }).first().click(),
     async logNappy() { await p.tap('Nappy'); await p.tap('Wet'); },
+    /** A tap on the notification, delivered to the real worker. Opening a
+     *  window needs a real tap, so that part is refused here. */
+    async tapNotification(action) {
+      const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
+      await worker.evaluate(async (act) => {
+        const e = new Event('notificationclick');
+        let work;
+        Object.assign(e, { action: act, notification: { close() {} }, waitUntil: (w) => { work = w; } });
+        self.dispatchEvent(e);
+        await work.catch(() => {});
+      }, action);
+    },
+    async closeApp() {
+      const other = await context.newPage(); // the browser stays open
+      await p.page.close();
+      p.page = null;
+      return other;
+    },
     /** Coming back to the app, as unlocking the phone does. */
     comeBack: () => p.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))),
     queue: () => p.page.evaluate(() => JSON.parse(localStorage.getItem('baby-logger:event-queue') ?? '[]').length),
@@ -261,6 +279,48 @@ const CASES = {
     await until(() => s.rows.nappy_events?.length === 1, 'the nappy reaches the server');
     await wait(1500);
     equal(await box.inputValue(), '3120', 'what was typed');
+  },
+  'one tap logs a feed with no signal: the right side, and only once': async (b, s) => {
+    s.rows.feed_events = [{ ...bottle('f-before', null), feed_type: 'breast_left', started_at: new Date(Date.now() - 7200000).toISOString() }];
+    const p = await phone(b, s);
+    await p.usedBefore();
+    s.mode = { dead: true };
+    await p.page.getByRole('button', { name: 'Fed now · right side' }).dblclick();
+    await p.sees('Feed logged · right side');
+    await p.sees('Feeds 2', 1000); // counted at once, not at the next clock tick
+    await wait(500);
+    s.mode = {};
+    await p.comeBack();
+    await until(() => s.rows.feed_events.length === 2, 'the feed reaches the server');
+    await until(async () => (await p.queue()) === 0, 'the queue empties');
+    equal([s.posts, s.rows.feed_events[0].feed_type], [['feed_events'], 'breast_right'], 'saved');
+    await wait(4000);
+    await p.page.getByRole('button', { name: 'Fed now · left side' }).click(); // sides swap
+    await p.sees('Feed logged · left side');
+    await p.tap('Undo');
+    await until(() => s.rows.feed_events.length === 2 && s.posts.length === 2, 'undo removes it again');
+  },
+  'Fed on the notification: logged at the time of the tap, open or not': async (b, s) => {
+    const p = await phone(b, s);
+    await p.usedBefore();
+    await p.tapNotification('breast_right'); // app open
+    await p.sees('Feed logged · right side');
+    await until(() => s.rows.feed_events?.length === 1, 'the feed reaches the server');
+    const elsewhere = await p.closeApp();
+    const at = Date.now();
+    await p.tapNotification('breast_left'); // app closed
+    await p.tapNotification(''); // the notification itself: opens, logs nothing
+    await wait(1500);
+    await p.open();
+    await elsewhere.close();
+    await p.sees('Feed logged · left side');
+    await until(() => s.rows.feed_events.length === 2, 'the second feed reaches the server');
+    const off = Math.abs(Date.parse(s.rows.feed_events[0].started_at) - at);
+    if (off > 1000) throw new Error(`logged ${off} ms from the tap`);
+    await p.open();
+    await p.sees('Nappies today');
+    await wait(1500);
+    equal(s.posts.length, 2, 'writes after opening again');
   },
   'a row the server refuses is shown, not dropped': async (b, s) => {
     const p = await phone(b, s);

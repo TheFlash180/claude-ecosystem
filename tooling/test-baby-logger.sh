@@ -2,6 +2,7 @@
 # Tests Baby Logger's December 2026 schema changes and their rollbacks on a THROWAWAY local Postgres:
 #   apps/baby-logger/supabase/nappy_colour.sql  poo colour on a nappy (+ .down.sql)
 #   apps/baby-logger/supabase/push.sql          "feed due" push subscriptions (+ .down.sql)
+#   apps/baby-logger/supabase/nudge.sql         "nothing logged today", once a day (+ .down.sql)
 # Builds the Baby Logger tables from their copy of record with household_access.sql applied, as live.
 # Users: H1, H2 = household; X = another signed-in user (e.g. a Cre-Grow login); anon.
 # Usage: PGURL=postgres://postgres@localhost:5432/postgres bash tooling/test-baby-logger.sh
@@ -112,6 +113,21 @@ admin -f apps/baby-logger/supabase/push.down.sql >/dev/null || { echo "push.down
 check "the rollback removes the table and functions" "0 0" "$(val "select count(*) from pg_class where relname = 'baby_push_subs'") $(val "select count(*) from pg_proc where proname like 'baby_push%' or proname = 'get_baby_vapid_private_key'")"
 admin -f apps/baby-logger/supabase/push.sql >/dev/null || { echo "re-apply failed"; exit 1; }
 check "it applies again after the rollback" t "$(as "$H1" "$(save $T1 https://push.example/one 180)")"
+
+echo "3. Nothing-logged nudge"
+N=apps/baby-logger/supabase/nudge
+col() { val "select count(*) from information_schema.columns where table_name = 'baby_push_subs' and column_name = 'last_nudge_on'"; }
+admin -f $N.sql >/dev/null || { echo "nudge.sql failed"; exit 1; }
+check "a phone already on has had no nudge" "1 " "$(val "select count(*) || ' ' || coalesce(max(last_nudge_on)::text, '') from public.baby_push_subs")"
+check "the sender records one" 2026-12-24 "$(val "set role service_role; update public.baby_push_subs set last_nudge_on = '2026-12-24' returning last_nudge_on" | tail -1)"
+check "changing the gap keeps it" "t 2026-12-24" "$(as "$H1" "$(save $T1 https://push.example/one 150)") $(val "select last_nudge_on from public.baby_push_subs")"
+has "the household still can't read the table" "permission denied" "$(as "$H1" "select last_nudge_on from public.baby_push_subs")"
+has "nor can anon" "permission denied" "$(as anon "select last_nudge_on from public.baby_push_subs")"
+admin -f $N.sql >/dev/null 2>&1; check "applying it twice is harmless" 1 "$(col)"
+admin -f $N.down.sql >/dev/null || { echo "nudge.down.sql failed"; exit 1; }
+check "the rollback removes the column and keeps the phone" "0 1" "$(col) $(val "select count(*) from public.baby_push_subs")"
+admin -f $N.sql >/dev/null || { echo "re-apply failed"; exit 1; }
+check "it applies again after the rollback" 1 "$(col)"
 
 psql "$PGURL" -X -q -c "drop database baby_logger_test"
 echo "Passed: $pass. Failed: $failed."

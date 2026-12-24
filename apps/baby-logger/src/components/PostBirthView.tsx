@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
-import { mergePending, QUEUE_EVENT, restoreEvent, saveDelete } from '../lib/eventQueue';
+import { mergePending, QUEUE_EVENT, restoreEvent, saveDelete, saveEvent } from '../lib/eventQueue';
 import { sessionState } from '../lib/session';
 import { readSnapshot, snapshotTime, writeCount, writeSnapshot, type Snapshot } from '../lib/snapshot';
 import { withTimeout } from '../lib/timeout';
@@ -8,6 +8,7 @@ import type {
   Baby, FeedEvent, SleepEvent, NappyEvent, WeightEvent, TimelineEvent, EventTable, Logged,
 } from '../types';
 import QuickLog from './QuickLog';
+import QuickFeed from './QuickFeed';
 import Timeline from './Timeline';
 import SummaryCards from './SummaryCards';
 import FeedForm from './FeedForm';
@@ -23,6 +24,7 @@ import { loadTimer, saveTimer, startTimer, TIMER_EVENT, type Side, type TimerSta
 import { dayOfLife, nextFeed, onTrack, weightCheck } from '../lib/guidance';
 import { newId } from '../lib/eventQueue';
 import { suggestedFeedType } from '../lib/feedSummary';
+import { drainTaps, QUICK_LABEL, quickFeeds, type QuickType } from '../lib/quickFeed';
 import { groupByDay } from '../lib/days';
 import { babyAge } from '../lib/eventEdit';
 import { dayKey } from '../lib/eventTime';
@@ -83,6 +85,8 @@ async function readServer(babyId: string, limit: number): Promise<Snapshot | nul
 /** How long "Feed logged · Undo" stays up. Long enough to notice a mis-tap
  *  with a baby in the other arm, short enough not to sit over the buttons. */
 const TOAST_MS = 7000;
+/** How long the one-tap buttons rest after a tap. */
+const REST_MS = 4000;
 
 interface Toast {
   text: string;
@@ -94,7 +98,10 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
   // on top, so a feed or sleep logged in a dead spot is on screen the moment it
   // is tapped. `redraw` re-reads both; it runs on every queue change.
   const [rev, setRev] = useState(0);
-  const redraw = useCallback(() => setRev((n) => n + 1), []);
+  const [now, setNow] = useState(() => Date.now());
+  // The clock moves too: a feed logged a second ago is later than a `now` from
+  // the last half-minute tick, and the 24-hour counts would leave it out.
+  const redraw = useCallback(() => { setRev((n) => n + 1); setNow(Date.now()); }, []);
   const { feeds, sleeps, nappies, weights, profiles, readAt } = useMemo(() => {
     const snap = readSnapshot(baby.id);
     const rows = <T extends { id: string }>(table: EventTable) =>
@@ -122,7 +129,6 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
   const [timelinePage, setTimelinePage] = useState(1);
   const [editing, setEditing] = useState<TimelineEvent | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
-  const [now, setNow] = useState(() => Date.now());
   const [timer, setTimer] = useState<TimerState | null>(() => loadTimer());
 
   // The timer lives in localStorage; follow it whoever changes it (this view,
@@ -324,17 +330,76 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
   function handleFormDone(logged?: Logged) {
     setModal(null);
     loadData();
-    if (logged) {
-      setToast({
-        text: logged.label,
-        undo: async () => {
-          const r = await saveDelete(logged.table, logged.id);
-          setToast({ text: r === 'error' ? "Couldn't undo — tap the entry to delete it." : 'Removed' });
-          loadData();
-        },
-      });
-    }
+    if (logged) loggedToast(logged);
   }
+
+  function loggedToast(logged: Logged) {
+    setToast({
+      text: logged.label,
+      undo: async () => {
+        const r = await saveDelete(logged.table, logged.id);
+        setToast({ text: r === 'error' ? "Couldn't undo — tap the entry to delete it." : 'Removed' });
+        loadData();
+      },
+    });
+  }
+
+  // One tap, one feed, at `at`. The caller's id makes a repeat the same row.
+  async function saveQuickFeed(type: QuickType, id: string, at: number): Promise<boolean> {
+    const r = await saveEvent('feed_events', {
+      id, baby_id: baby.id, logged_by: userId, feed_type: type,
+      duration_minutes: null, amount_ml: null, started_at: new Date(at).toISOString(),
+    });
+    if (r === 'error') {
+      setToast({ text: "Couldn't save the feed. Try again." });
+      return false;
+    }
+    loggedToast({
+      table: 'feed_events', id,
+      label: `Feed logged · ${QUICK_LABEL[type]}, ${snapshotTime(at, Date.now())}`,
+    });
+    loadData();
+    return true;
+  }
+
+  // A ref as well as the state: two quick taps can both land before React
+  // has drawn the buttons as resting.
+  const fedBusy = useRef(false);
+  const [resting, setResting] = useState(false);
+  async function handleFed(type: QuickType) {
+    if (fedBusy.current) return;
+    fedBusy.current = true;
+    setResting(true);
+    setToast({ text: 'Saving the feed…' }); // on a bad signal this takes seconds
+    const ok = await saveQuickFeed(type, newId(), Date.now());
+    setTimeout(() => { fedBusy.current = false; setResting(false); }, ok ? REST_MS : 0);
+  }
+
+  // Feeds tapped on the notification, waiting to be saved (lib/quickFeed.ts):
+  // when the app opens, when it comes back, and when the worker says so.
+  const saveTap = useRef(saveQuickFeed);
+  saveTap.current = saveQuickFeed;
+  useEffect(() => {
+    const drain = () => {
+      void drainTaps(async (tap) => {
+        const running = loadTimer();
+        if (running && running.segments[0].from <= tap.at) {
+          setToast({ text: 'This feed is already being timed' });
+          return true;
+        }
+        return saveTap.current(tap.feed_type, tap.id, tap.at);
+      });
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') drain(); };
+    const onMessage = (e: MessageEvent) => { if (e.data?.type === 'quick-feed') drain(); };
+    drain();
+    document.addEventListener('visibilitychange', onVisible);
+    navigator.serviceWorker?.addEventListener('message', onMessage);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      navigator.serviceWorker?.removeEventListener('message', onMessage);
+    };
+  }, []);
 
   function handleEdited() {
     setEditing(null);
@@ -439,7 +504,7 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
       </div>
 
       {toast && (
-        <div style={{ ...styles.toast, ...(timer ? { bottom: 'calc(152px + env(safe-area-inset-bottom))' } : {}) }} role="status">
+        <div style={styles.toast} role="status">
           <span>{toast.text}</span>
           {toast.undo && (
             <button type="button" onClick={() => void runUndo()} style={styles.toastBtn}>Undo</button>
@@ -450,7 +515,9 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
       <QuickLog
         activeSleep={!!activeSleep}
         onTap={handleQuickTap}
-        above={timer && modal !== 'timer' ? <TimerBar timer={timer} onOpen={() => setModal('timer')} /> : null}
+        above={timer
+          ? modal !== 'timer' && <TimerBar timer={timer} onOpen={() => setModal('timer')} />
+          : <QuickFeed {...quickFeeds(feeds, now)} resting={resting} onFed={(t) => void handleFed(t)} />}
       />
 
       {modal === 'timer' && (
@@ -562,11 +629,12 @@ const styles: Record<string, React.CSSProperties> = {
     lineHeight: 1.45,
   },
   toast: {
-    // Fixed just above the quick-log bar, whatever the scroll position.
+    // Fixed just above the log bar and the row over it (the Fed buttons, or
+    // the running timer), whatever the scroll position.
     position: 'fixed',
     left: 16,
     right: 16,
-    bottom: 'calc(96px + env(safe-area-inset-bottom))',
+    bottom: 'calc(160px + env(safe-area-inset-bottom))',
     maxWidth: 448,
     margin: '0 auto',
     display: 'flex',
