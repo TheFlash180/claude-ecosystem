@@ -1,46 +1,34 @@
 import { useState } from 'react';
-import {
-  ArrowDownToLine, Bell, Check, ChevronRight, ExternalLink, Link2, Package, Search, Store, Trash2,
-  TrendingDown, TrendingUp, X,
-} from 'lucide-react';
+import { Bell, Check, ChevronRight, ExternalLink, Package, Search, Store, X } from 'lucide-react';
 import { amazonSearchUrl } from '../lib/amazon';
 import { P, shopName, type TrackedProduct } from '../lib/config';
 import { currentBest, others, seriesFor, unreadable } from '../lib/compare';
-import {
-  assess, formatRand, lastChange, latest, shortDate, stats, targetContext,
-  targetSuggestions, type TargetSuggestion,
-} from '../lib/price';
+import { facts, targetChoices, targetNote, type Advice, type TargetChoice } from '../lib/insight';
+import { formatRand, latest } from '../lib/price';
 import { unitFor } from '../lib/units';
 import { Sparkline } from './Sparkline';
 
-const VERDICT_COLOR: Record<string, string> = {
-  lowest: P.green,
-  good: P.green,
-  typical: P.sub,
-  high: P.amber,
-  unknown: P.muted,
+export const CALL_COLOR: Record<Advice['call'], string> = {
+  buy: P.green, fair: P.sub, wait: P.amber, out: P.muted, learning: P.muted,
 };
 
 interface Props {
   item: TrackedProduct;
+  advice: Advice;
   /** How its unit price stands against the same size of nappy (and so on)
    *  also tracked, when there is one to compare with. */
   standing?: { cheapest: boolean; of: number };
   onSetTarget: (trackId: string, target: number | null) => void;
-  onRemove: (trackId: string) => void;
-  onOpenHistory: (trackId: string) => void;
+  /** Everything else about it: the chart, the shops, stop tracking. */
+  onOpen: (trackId: string) => void;
   /** "Same product?" answered. */
   onDecide: (linkId: string, confirm: boolean) => void;
-  /** A product link pasted from another shop. */
-  onAddLink: (trackId: string, url: string) => Promise<boolean>;
 }
 
-export function ProductCard({ item, standing, onSetTarget, onRemove, onOpenHistory, onDecide, onAddLink }: Props) {
+export function ProductCard({ item, advice, standing, onSetTarget, onOpen, onDecide }: Props) {
   const { product, track } = item;
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(track.targetPrice === null ? '' : String(track.targetPrice));
-  const [linking, setLinking] = useState(false);
-  const [linkDraft, setLinkDraft] = useState('');
+  const [draft, setDraft] = useState('');
 
   // Everything below is judged on the best price across this product's shops
   // (lib/compare.ts): only shops confirmed as the same thing, read lately.
@@ -53,33 +41,25 @@ export function ProductCard({ item, standing, onSetTarget, onRemove, onOpenHisto
   const multiShop = item.offers.some(o => o.status === 'confirmed');
   const buyAt = best?.offer.product ?? product;
 
-  const st = stats(history);
-  const a = assess(history);
-  const move = lastChange(history);
-  const now = latest(history);
-  const unit = unitFor(product.title, st.current, product.hasVariants);
-  const verdictColor = VERDICT_COLOR[a.verdict] ?? P.sub;
+  const current = latest(history)?.price ?? null;
+  const unit = unitFor(product.title, current, product.hasVariants);
+  const color = CALL_COLOR[advice.call];
+  // One line, the most useful. The rest is a tap away. Nothing about a price
+  // that is not today's.
+  const fact = best && facts(history, best.offer.history, shopName(buyAt.retailer))[0];
+  const note = track.targetPrice === null ? null : targetNote(track.targetPrice, history);
 
-  const suggestions = targetSuggestions(st);
-  const fromToday = suggestions.filter(sg => sg.group === 'today');
-  const beatLow = suggestions.filter(sg => sg.group === 'low');
-  const targetNote = targetContext(track.targetPrice, st);
   // While typing, say what the number in the box would mean before it is saved.
-  const draftValue = Number(draft.trim().replace(/[^\d.]/g, ''));
-  const draftNote = draft.trim() !== '' && draftValue > 0 ? targetContext(draftValue, st) : null;
-  // One reading is not a record, so the low row stays hidden until there is
-  // something to compare against — otherwise it just repeats today's price.
-  const showLow = st.lowest !== null && st.observations >= 2;
-  const atLow = showLow && st.current !== null && st.current <= st.lowest!;
+  const draftValue = Number(draft.trim().replace(',', '.').replace(/[^\d.]/g, ''));
+  const draftNote = draftValue > 0 ? targetNote(draftValue, history) : null;
 
   const commit = (value: number | null) => {
     onSetTarget(track.id, value);
     setEditing(false);
   };
-
-  const saveTarget = () => {
-    const raw = draft.trim().replace(/[^\d.]/g, '');
-    commit(raw === '' ? null : Number(raw));
+  const edit = () => {
+    setDraft(track.targetPrice === null ? '' : String(track.targetPrice));
+    setEditing(e => !e);
   };
 
   return (
@@ -89,12 +69,20 @@ export function ProductCard({ item, standing, onSetTarget, onRemove, onOpenHisto
       minWidth: 0,
       background: P.surface,
       border: `1px solid ${P.border}`,
-      borderRadius: 16,
+      borderRadius: 18,
       padding: 14,
       display: 'grid',
+      gridTemplateColumns: 'minmax(0, 1fr)',
       gap: 12,
     }}>
-      <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+      <button
+        onClick={() => onOpen(track.id)}
+        aria-label={`Details: ${product.title}`}
+        style={{
+          display: 'flex', gap: 12, alignItems: 'flex-start', minWidth: 0, width: '100%',
+          background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left',
+        }}
+      >
         {product.imageUrl ? (
           <img
             src={product.imageUrl}
@@ -127,11 +115,12 @@ export function ProductCard({ item, standing, onSetTarget, onRemove, onOpenHisto
             {product.brand ? `${product.brand} · ` : ''}{shopName(product.retailer)}
           </div>
         </div>
-      </div>
+        <ChevronRight size={16} color={P.muted} style={{ flexShrink: 0, marginTop: 2 }} />
+      </button>
 
-      <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 12 }}>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 7, flexWrap: 'wrap' }}>
             {/* "from" matters: for a variant parent this is the cheapest
                 option, and reading it as the price of the item you want is
                 exactly the mistake this label prevents. */}
@@ -139,132 +128,47 @@ export function ProductCard({ item, standing, onSetTarget, onRemove, onOpenHisto
               <span style={{ fontSize: 11, color: P.muted, fontFamily: P.body }}>from</span>
             )}
             <span style={{
-              fontFamily: P.display, fontSize: 26, fontWeight: 700, color: P.text,
-              letterSpacing: '-0.02em',
+              fontFamily: P.display, fontSize: 28, fontWeight: 700, color: P.text, letterSpacing: '-0.03em',
             }}>
-              {formatRand(st.current)}
+              {formatRand(current)}
             </span>
             {multiShop && best && (
               <span style={{ fontSize: 12, fontWeight: 600, color: P.sub, fontFamily: P.body }}>
                 at {shopName(best.offer.product.retailer)}
               </span>
             )}
-            {move && (
-              <span style={{
-                display: 'inline-flex', alignItems: 'center', gap: 3,
-                fontSize: 12, fontWeight: 600, fontFamily: P.body,
-                color: move.direction === 'down' ? P.green : P.red,
-              }}>
-                {move.direction === 'down' ? <TrendingDown size={13} /> : <TrendingUp size={13} />}
-                {Math.abs(Math.round(move.pct))}%
-              </span>
-            )}
           </div>
-
           {unit && (
             <div style={{ marginTop: 3, fontSize: 12.5, color: P.sub, fontFamily: P.body }}>
               <strong style={{ color: P.text }}>{unit.text}</strong> · {unit.contents}
+              {standing?.cheapest && (
+                <div style={{ color: P.green, fontWeight: 600 }}>
+                  Cheapest {unit.pack.kind === 'formula' ? 'by weight' : `per ${unit.pack.kind}`} of your {standing.of}
+                </div>
+              )}
             </div>
           )}
-
-          <div style={{ marginTop: 4, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            {standing?.cheapest && unit && (
-              <span style={{
-                fontSize: 11, fontWeight: 600, fontFamily: P.body, color: P.green,
-                border: `1px solid ${P.green}44`, background: `${P.green}18`,
-                borderRadius: 999, padding: '2px 8px',
-              }}>
-                Cheapest {unit.pack.kind === 'formula' ? 'by weight' : `per ${unit.pack.kind}`} of your {standing.of}
-              </span>
-            )}
-            <span style={{
-              fontSize: 11, fontWeight: 600, fontFamily: P.body, color: verdictColor,
-              border: `1px solid ${verdictColor}44`, background: `${verdictColor}18`,
-              borderRadius: 999, padding: '2px 8px',
-            }}>
-              {a.label}
-            </span>
-            {now && !now.inStock && (
-              <span style={{
-                fontSize: 11, fontWeight: 600, fontFamily: P.body, color: P.amber,
-                border: `1px solid ${P.amber}44`, background: `${P.amber}18`,
-                borderRadius: 999, padding: '2px 8px',
-              }}>
-                Out of stock
-              </span>
-            )}
-            {product.delistedAt && (
-              <span style={{
-                fontSize: 11, fontWeight: 600, fontFamily: P.body, color: P.red,
-                border: `1px solid ${P.red}44`, background: `${P.red}18`,
-                borderRadius: 999, padding: '2px 8px',
-              }}>
-                No longer listed
-              </span>
-            )}
-          </div>
         </div>
-
-        {/* The way into the full history: the chart itself, plus a word under
-            it, because a chart nobody knows is tappable is just a picture. */}
         <button
-          onClick={() => onOpenHistory(track.id)}
+          onClick={() => onOpen(track.id)}
           aria-label={`Price history for ${product.title}`}
-          style={{
-            display: 'grid', justifyItems: 'end', gap: 3, flexShrink: 0,
-            background: 'transparent', border: 'none', padding: 0, cursor: 'pointer',
-          }}
+          style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', flexShrink: 0 }}
         >
-          <Sparkline history={history} color={a.verdict === 'high' ? P.amber : P.violet} />
-          <span style={{
-            display: 'inline-flex', alignItems: 'center', gap: 1,
-            fontSize: 11, fontWeight: 600, color: P.violet, fontFamily: P.body,
-          }}>
-            History <ChevronRight size={12} />
-          </span>
+          <Sparkline history={history} width={120} height={44} color={advice.call === 'fair' ? P.violet : color} />
         </button>
       </div>
 
-      {/* The record, always on the card rather than only inside a verdict
-          sentence: it is the number you compare today's price against, and it
-          is what the target chips below are built from. */}
-      {showLow && (
-        <div style={{
-          display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
-          background: P.raised, border: `1px solid ${P.border}`,
-          borderRadius: 10, padding: '7px 10px',
-          fontSize: 11.5, fontFamily: P.body, color: P.sub,
-        }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <ArrowDownToLine size={12} color={P.green} />
-            <span style={{ color: P.muted }}>Lowest seen</span>
-            <strong style={{ color: atLow ? P.green : P.text, fontWeight: 700 }}>
-              {formatRand(st.lowest)}
-            </strong>
-            {st.lowestAt && <span style={{ color: P.muted }}>· {shortDate(st.lowestAt)}</span>}
-          </span>
-
-          {atLow ? (
-            <span style={{ color: P.green, marginLeft: 'auto', fontWeight: 600 }}>at that price now</span>
-          ) : st.current !== null && st.lowest !== null ? (
-            <span style={{ color: P.muted, marginLeft: 'auto' }}>
-              {formatRand(st.current - st.lowest)} above it
-            </span>
-          ) : null}
+      {/* The answer, and the count it rests on. */}
+      <div style={{
+        background: `${color}14`, borderLeft: `3px solid ${color}`, borderRadius: 10,
+        padding: '9px 11px', fontFamily: P.body, lineHeight: 1.45,
+      }}>
+        <div style={{ fontSize: 14, fontWeight: 700, color: advice.call === 'fair' ? P.text : color }}>
+          {advice.label}
         </div>
-      )}
-
-      <p style={{ margin: 0, fontSize: 12, color: P.sub, fontFamily: P.body, lineHeight: 1.45 }}>
-        {a.detail}
-        {a.fakeDiscount && (
-          <>
-            {' '}
-            <span style={{ color: P.amber }}>
-              Takealot shows a saving here, but this is what it has normally cost.
-            </span>
-          </>
-        )}
-      </p>
+        <div style={{ fontSize: 12.5, color: P.text }}>{advice.reason}</div>
+        {fact && <div style={{ fontSize: 12.5, color: P.sub, marginTop: 3 }}>{fact}</div>}
+      </div>
 
       {/* The other shops. What is compared is said, and so is what is not:
           a shop that could not be read and a shop that is dearer must never
@@ -340,57 +244,18 @@ export function ProductCard({ item, standing, onSetTarget, onRemove, onOpenHisto
         );
       })}
 
-      {linking && (
-        <form
-          onSubmit={async e => {
-            e.preventDefault();
-            if (await onAddLink(track.id, linkDraft)) { setLinkDraft(''); setLinking(false); }
-          }}
-          style={{ display: 'grid', gap: 6 }}
-        >
-          <div style={{ display: 'flex', gap: 6 }}>
-            <input
-              autoFocus
-              value={linkDraft}
-              onChange={e => setLinkDraft(e.target.value)}
-              placeholder="Paste the other shop’s link"
-              inputMode="url"
-              style={{
-                flex: 1, minWidth: 0, background: P.raised, color: P.text,
-                border: `1px solid ${P.border}`, borderRadius: 10,
-                // 16px: iOS zooms the whole page into any smaller input.
-                padding: '8px 10px', fontSize: 16, fontFamily: P.body,
-              }}
-            />
-            <button type="submit" disabled={!linkDraft.trim()} style={btn(P.violet, true)}>Add</button>
-          </div>
-          <p style={{ margin: 0, fontSize: 11, color: P.muted, fontFamily: P.body, lineHeight: 1.45 }}>
-            Baby City, Checkers or PnP: open the same product there, copy its link and
-            paste it here. Adding it says it is the same thing, so its price is compared
-            from now on, the first one within half an hour.
-          </p>
-        </form>
-      )}
-
       {editing && (
-        <div style={{ display: 'grid', gap: 8 }}>
-          {/* One tap instead of working out a percentage by hand. Off today's
-              price always; beating the record once there is a record to beat. */}
-          {fromToday.length > 0 && (
-            <ChipRow label="Off today's price:" chips={fromToday} onPick={commit} />
-          )}
-          {beatLow.length > 0 && (
-            <ChipRow label={`Beat the ${formatRand(st.lowest)} low:`} chips={beatLow} onPick={commit} />
-          )}
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 8 }}>
+          <ChipRow chips={targetChoices(history)} onPick={commit} />
 
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
             <input
-              autoFocus
               inputMode="decimal"
+              aria-label="Alert me at this price or less"
               value={draft}
               onChange={e => setDraft(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter') saveTarget(); }}
-              placeholder="Alert me under…"
+              onKeyDown={e => { if (e.key === 'Enter' && draftValue > 0) commit(draftValue); }}
+              placeholder="Or type a price"
               style={{
                 flex: 1, minWidth: 0, background: P.raised, color: P.text,
                 border: `1px solid ${P.border}`, borderRadius: 10,
@@ -398,7 +263,7 @@ export function ProductCard({ item, standing, onSetTarget, onRemove, onOpenHisto
                 padding: '8px 10px', fontSize: 16, fontFamily: P.body,
               }}
             />
-            <button onClick={saveTarget} style={btn(P.violet, true)}>Save</button>
+            <button onClick={() => commit(draftValue)} disabled={!(draftValue > 0)} style={{ ...btn(P.violet, true), opacity: draftValue > 0 ? 1 : 0.5 }}>Save</button>
             {track.targetPrice !== null && (
               <button onClick={() => commit(null)} style={btn(P.muted, false)}>Clear</button>
             )}
@@ -406,98 +271,79 @@ export function ProductCard({ item, standing, onSetTarget, onRemove, onOpenHisto
 
           {draftNote && (
             <p style={{ margin: 0, fontSize: 11.5, color: P.sub, fontFamily: P.body }}>
-              {formatRand(draftValue)}: {draftNote}
+              {draftNote.text}
             </p>
           )}
         </div>
       )}
 
-      {/* Where the target sits against the record. A target the product has
-          already beaten is the one worth saying out loud. */}
-      {!editing && targetNote && (
-        <p style={{ margin: 0, fontSize: 11.5, color: P.muted, fontFamily: P.body }}>
-          {targetNote}
+      {/* Said on the card only when the alert looks out of reach. */}
+      {!editing && note?.never && (
+        <p style={{ margin: 0, fontSize: 12, color: P.muted, fontFamily: P.body, lineHeight: 1.45 }}>
+          <Bell size={11} style={{ verticalAlign: '-1px' }} /> Your {formatRand(track.targetPrice)} alert: {note.text[0].toLowerCase() + note.text.slice(1)}
         </p>
       )}
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        {!editing && (
-          <button onClick={() => setEditing(true)} style={btn(P.violet, false)}>
-            <Bell size={13} />
-            {track.targetPrice === null ? 'Set target' : `Under ${formatRand(track.targetPrice)}`}
-          </button>
-        )}
+        <button onClick={edit} aria-expanded={editing} style={btn(P.violet, false)}>
+          <Bell size={13} />
+          {track.targetPrice === null ? 'Set alert' : `Under ${formatRand(track.targetPrice)}`}
+        </button>
 
         {buyAt.url && (
-          <a href={buyAt.url} target="_blank" rel="noopener noreferrer" style={{ ...btn(P.sub, false), textDecoration: 'none' }}>
+          <a href={buyAt.url} target="_blank" rel="noopener noreferrer"
+             style={{ ...btn(advice.call === 'buy' ? P.green : P.sub, advice.call === 'buy'), textDecoration: 'none' }}>
             <ExternalLink size={13} />
-            {multiShop ? `Open ${shopName(buyAt.retailer)}` : 'Open'}
+            Open
           </a>
         )}
 
         <a
           href={amazonSearchUrl(product.title, product.brand)}
           target="_blank" rel="noopener noreferrer"
+          aria-label={`Check Amazon for ${product.title}`}
           style={{ ...btn(P.sub, false), textDecoration: 'none' }}
         >
           <Search size={13} />
-          Check Amazon
+          Amazon
         </a>
-
-        {!linking && (
-          <button onClick={() => setLinking(true)} style={btn(P.sub, false)} aria-label="Add this product at another shop">
-            <Link2 size={13} />
-            Shop
-          </button>
-        )}
-
-        <button
-          onClick={() => onRemove(track.id)}
-          aria-label={`Stop tracking ${product.title}`}
-          style={{ ...btn(P.muted, false), marginLeft: 'auto' }}
-        >
-          <Trash2 size={13} />
-        </button>
       </div>
     </article>
   );
 }
 
-function ChipRow({ label, chips, onPick }: {
-  label: string;
-  chips: TargetSuggestion[];
-  onPick: (value: number) => void;
-}) {
+function ChipRow({ chips, onPick }: { chips: TargetChoice[]; onPick: (value: number) => void }) {
+  if (chips.length === 0) return null;
   return (
-    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-      <span style={{ fontSize: 11, color: P.muted, fontFamily: P.body }}>{label}</span>
-      {chips.map(sg => (
+    <div style={{ display: 'grid', gridTemplateColumns: `repeat(${chips.length}, minmax(0, 1fr))`, gap: 6 }}>
+      {chips.map(c => (
         <button
-          key={sg.value}
-          onClick={() => onPick(sg.value)}
-          title={`Alert me under ${formatRand(sg.value)}`}
+          key={c.value}
+          onClick={() => onPick(c.value)}
+          aria-label={`Alert me at ${formatRand(c.value)}: ${c.label}, ${c.sub}`}
           style={{
-            display: 'grid', gap: 1, textAlign: 'left',
+            display: 'grid', gap: 1, textAlign: 'left', minWidth: 0,
             background: 'transparent', color: P.text,
             border: `1px solid ${P.violet}55`, borderRadius: 10,
-            padding: '5px 9px', cursor: 'pointer', fontFamily: P.body,
+            padding: '8px 10px', cursor: 'pointer', fontFamily: P.body,
           }}
         >
-          <span style={{ fontSize: 12, fontWeight: 700 }}>{formatRand(sg.value)}</span>
-          <span style={{ fontSize: 10, color: P.muted }}>{sg.label}</span>
+          <span style={{ fontSize: 11, color: P.violet, fontWeight: 600 }}>{c.label}</span>
+          <span style={{ fontSize: 15, fontWeight: 700 }}>{formatRand(c.value)}</span>
+          <span style={{ fontSize: 10.5, color: P.muted }}>{c.sub}</span>
         </button>
       ))}
     </div>
   );
 }
 
-function btn(color: string, filled: boolean): React.CSSProperties {
+export function btn(color: string, filled: boolean): React.CSSProperties {
   return {
     display: 'inline-flex', alignItems: 'center', gap: 5,
     background: filled ? color : 'transparent',
     color: filled ? P.bg : color,
     border: `1px solid ${filled ? color : P.border}`,
-    borderRadius: 10, padding: '7px 11px',
+    borderRadius: 10, padding: '9px 11px',
     fontSize: 12, fontWeight: 600, fontFamily: P.body,
     cursor: 'pointer',
   };

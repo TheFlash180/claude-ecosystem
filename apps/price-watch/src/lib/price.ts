@@ -49,6 +49,19 @@ export function priceOn(points: PricePoint[], when: Date | string): number | nul
   return found;
 }
 
+/** Where the lowest price is: the first time it was reached, among the prices
+ *  it could be bought at. A price on a listing that is out of stock is not a
+ *  low anybody could have paid. */
+function lowIndexOf(s: PricePoint[]): number {
+  const any = s.some(p => p.inStock);
+  let low = -1;
+  for (let i = 0; i < s.length; i++) {
+    if (any && !s[i].inStock) continue;
+    if (low < 0 || s[i].price < s[low].price) low = i;
+  }
+  return low;
+}
+
 export interface PriceStats {
   current: number | null;
   lowest: number | null;
@@ -57,14 +70,9 @@ export interface PriceStats {
    *  rather than claiming the record was set today. */
   lowestAt: string | null;
   highest: number | null;
-  /** Time-weighted: a price held for 300 days should dominate one held for a
-   *  day, which a plain median over a sparse series gets badly wrong. */
-  typical: number | null;
   observations: number;
   /** Days between the first observation and now. */
   spanDays: number;
-  /** How long the current price has been in effect. */
-  daysAtCurrent: number;
 }
 
 const DAY = 86400000;
@@ -72,8 +80,8 @@ const DAY = 86400000;
 export function stats(points: PricePoint[], now: Date = new Date()): PriceStats {
   const s = sortPoints(points);
   const empty: PriceStats = {
-    current: null, lowest: null, lowestAt: null, highest: null, typical: null,
-    observations: 0, spanDays: 0, daysAtCurrent: 0,
+    current: null, lowest: null, lowestAt: null, highest: null,
+    observations: 0, spanDays: 0,
   };
   if (s.length === 0) return empty;
 
@@ -81,241 +89,16 @@ export function stats(points: PricePoint[], now: Date = new Date()): PriceStats 
   const prices = s.map(p => p.price);
   const current = prices[prices.length - 1];
 
-  // Walked rather than Math.min'd, because the date the low was set is part of
-  // the answer. Strictly-less keeps the first occurrence of a repeated low.
-  let lowIndex = 0;
-  for (let i = 1; i < s.length; i++) if (s[i].price < s[lowIndex].price) lowIndex = i;
-
-  // Weight each price by how long it was in force, so "typical" describes what
-  // you would actually have paid on a random day rather than what the retailer
-  // happened to flick through during a one-day sale.
-  const weighted: { price: number; days: number }[] = [];
-  for (let i = 0; i < s.length; i++) {
-    const from = Date.parse(s[i].at);
-    const to = i + 1 < s.length ? Date.parse(s[i + 1].at) : nowMs;
-    weighted.push({ price: s[i].price, days: Math.max(0, (to - from) / DAY) });
-  }
-
-  const totalDays = weighted.reduce((a, w) => a + w.days, 0);
-  let typical: number;
-  if (totalDays <= 0) {
-    typical = current;
-  } else {
-    // Weighted median: the price in force at the midpoint of observed time.
-    const byPrice = [...weighted].sort((a, b) => a.price - b.price);
-    let acc = 0;
-    typical = byPrice[byPrice.length - 1].price;
-    for (const w of byPrice) {
-      acc += w.days;
-      if (acc >= totalDays / 2) { typical = w.price; break; }
-    }
-  }
+  const lowIndex = lowIndexOf(s);
 
   return {
     current,
     lowest: s[lowIndex].price,
     lowestAt: s[lowIndex].at,
     highest: Math.max(...prices),
-    typical,
     observations: s.length,
     spanDays: (nowMs - Date.parse(s[0].at)) / DAY,
-    daysAtCurrent: Math.max(0, (nowMs - Date.parse(s[s.length - 1].at)) / DAY),
   };
-}
-
-export type Verdict = 'lowest' | 'good' | 'typical' | 'high' | 'unknown';
-
-export interface Assessment {
-  verdict: Verdict;
-  label: string;
-  /** Plain-language reason, shown under the badge. */
-  detail: string;
-  /** True when the retailer advertises a saving that our own history says has
-   *  effectively always been there. */
-  fakeDiscount: boolean;
-}
-
-/** Below this much history, we say we don't know rather than guessing. A
- *  verdict from three days of data is worse than no verdict, because it gets
- *  believed.
- *
- *  History is measured in days, not rows. The sync writes a row only when the
- *  price *changes*, so a product whose price has held since it was added has
- *  one row however long it has been watched — and that is a real record of a
- *  price held for weeks, not a gap. Counting rows instead left a product
- *  "about 0 more days" from a verdict forever. */
-const MIN_DAYS = 14;
-
-export function assess(points: PricePoint[], now: Date = new Date()): Assessment {
-  const st = stats(points, now);
-
-  if (st.current === null || st.spanDays < MIN_DAYS) {
-    const need = Math.max(0, Math.ceil(MIN_DAYS - st.spanDays));
-    return {
-      verdict: 'unknown',
-      label: 'Learning',
-      detail: st.current === null
-        ? 'No price recorded yet.'
-        : `Still building history — about ${need} more day${need === 1 ? '' : 's'} before this price can be judged.`,
-      fakeDiscount: false,
-    };
-  }
-
-  const { current, lowest, highest, typical } = st;
-  const claimed = latest(points)?.listingPrice ?? null;
-
-  // A "saving" is fake when the price has sat at or above today's level for
-  // essentially the whole record — the discount is the permanent state.
-  const fakeDiscount =
-    claimed !== null && claimed > current! &&
-    typical !== null && current! >= typical &&
-    st.spanDays >= 30;
-
-  const range = (highest ?? 0) - (lowest ?? 0);
-  // A flat record is not a narrow-range record — it means the price never
-  // moved, and calling that "the lowest ever" would be misleading.
-  if (range <= 0) {
-    return {
-      verdict: 'typical',
-      label: 'Unchanged',
-      detail: `Has stayed at ${formatRand(current)} for ${Math.round(st.spanDays)} days.`,
-      fakeDiscount,
-    };
-  }
-
-  const position = (current! - lowest!) / range; // 0 = cheapest seen, 1 = dearest
-
-  if (current! <= lowest!) {
-    return {
-      verdict: 'lowest',
-      label: 'Lowest yet',
-      detail: `Cheapest in the ${Math.round(st.spanDays)} days tracked.`,
-      fakeDiscount,
-    };
-  }
-  if (position <= 0.25) {
-    return {
-      verdict: 'good',
-      label: 'Good price',
-      // Deliberately not "R108 above the lowest seen": the card puts the low
-      // and the gap on their own row right above this, and saying it twice in
-      // consecutive lines reads as a bug. What that row cannot say is how this
-      // compares to what the thing normally costs.
-      detail: current! < typical!
-        ? `Cheaper than its usual ${formatRand(typical)}.`
-        : 'Close to the cheapest it has been.',
-      fakeDiscount,
-    };
-  }
-  if (position >= 0.75) {
-    return {
-      verdict: 'high',
-      label: 'Pricey',
-      detail: `Near its highest — usually around ${formatRand(typical)}.`,
-      fakeDiscount,
-    };
-  }
-  return {
-    verdict: 'typical',
-    label: 'Typical',
-    detail: `Usually around ${formatRand(typical)}.`,
-    fakeDiscount,
-  };
-}
-
-// ---- targets, read against the record ----
-
-/** Enough history for "the lowest seen" to mean anything. One reading is not
- *  a low, it is the only number there is — offering it as a target would tell
- *  you to wait for a price the product has already got. */
-const MIN_LOW_OBSERVATIONS = 2;
-
-/** A target that fires only *strictly* below `price`. Takealot prices are
- *  whole rands in practice, so a rand under is the smallest meaningful step;
- *  the ceil keeps it strictly below a price that carries cents (R269,99 gives
- *  R269, not R268,99). */
-export function justUnder(price: number): number {
-  return Math.max(1, Math.ceil(price - 1));
-}
-
-export interface TargetSuggestion {
-  /** Which row the chip sits in: off today's price, or beating the record. */
-  group: 'today' | 'low';
-  /** The chip's label. */
-  label: string;
-  value: number;
-}
-
-/** Off today's price. These need no history at all, so every product gets a
- *  one-tap target from the day it is added — including one whose price has
- *  not moved, which has only a single recorded price and so no "low" to beat. */
-const OFF_TODAY = [10, 20, 30];
-
-/** One-tap targets, so a target does not have to be worked out by hand.
- *
- *  Two kinds. "10% / 20% / 30% off" today's price, always. And, once a second
- *  recorded price makes the lowest seen a real record, "Under the low" and
- *  "5% under" it — the target that says "tell me if it ever beats its best".
- *
- *  Every value is strictly below the price it is computed from, and values
- *  that collapse onto each other are dropped: on a R12 item 5% under and 10%
- *  off round to the same rand, and two identical chips are just confusing. */
-export function targetSuggestions(st: PriceStats): TargetSuggestion[] {
-  const candidates: TargetSuggestion[] = [];
-  const cur = st.current;
-  if (cur !== null && cur > 0) {
-    for (const pct of OFF_TODAY) {
-      const value = Math.round(cur * (1 - pct / 100));
-      if (value < cur) candidates.push({ group: 'today', label: `${pct}% off`, value });
-    }
-  }
-  if (st.lowest !== null && st.lowest > 0 && st.observations >= MIN_LOW_OBSERVATIONS) {
-    const low = st.lowest;
-    // justUnder floors at R1, so on a R1 low it is not under anything.
-    const under = justUnder(low);
-    if (under < low) candidates.push({ group: 'low', label: 'Under the low', value: under });
-    const five = Math.round(low * 0.95);
-    if (five < low) candidates.push({ group: 'low', label: '5% under', value: five });
-  }
-
-  const seen = new Set<number>();
-  const unique: TargetSuggestion[] = [];
-  for (const c of candidates) {
-    if (c.value <= 0 || seen.has(c.value)) continue;
-    seen.add(c.value);
-    unique.push(c);
-  }
-  return unique;
-}
-
-/** What a target is actually asking for: how far below today's price it is,
- *  and how it sits against the record.
- *
- *  The useful warning is a target above the lowest seen: the product has
- *  already been that cheap, which is worth knowing before you wait for it.
- *  A target at or above today's price is said plainly too, because an alert
- *  fires on a *drop* to or under the target, not on a price already there. */
-export function targetContext(target: number | null, st: PriceStats): string | null {
-  if (target === null) return null;
-  const cur = st.current;
-  if (cur === null || cur <= 0) return null;
-
-  if (target >= cur) {
-    return `Today's ${formatRand(cur)} is already at or under it, so only a further drop will alert.`;
-  }
-  const below = `${Math.round((1 - target / cur) * 100)}% below today's ${formatRand(cur)}`;
-
-  // One recorded price is the only price there has been since tracking began,
-  // so a target under today's is under everything seen — said as such rather
-  // than as a "record" that one reading cannot be.
-  if (st.lowest === null || st.observations < MIN_LOW_OBSERVATIONS) {
-    return `${below}, lower than any price since tracking began.`;
-  }
-  const gap = st.lowest - target;
-  if (gap > 0) return `${below}, ${formatRand(gap)} under the lowest seen.`;
-  if (gap === 0) return `${below}, exactly the lowest seen.`;
-  const when = st.lowestAt ? ` on ${shortDate(st.lowestAt)}` : '';
-  return `${below}. It has already been this cheap: ${formatRand(st.lowest)}${when}.`;
 }
 
 const MONTHS = [
@@ -345,16 +128,6 @@ export interface Change {
   /** Negative for a drop. */
   pct: number;
   direction: 'down' | 'up' | 'flat';
-}
-
-/** The most recent movement, or null if the price has only ever been observed
- *  at one level. */
-export function lastChange(points: PricePoint[]): Change | null {
-  const s = sortPoints(points);
-  for (let i = s.length - 1; i > 0; i--) {
-    if (s[i].price !== s[i - 1].price) return change(s[i - 1].price, s[i].price);
-  }
-  return null;
 }
 
 export function change(from: number, to: number): Change {
@@ -424,8 +197,7 @@ export function lowestMarker(
   const span = now.getTime() - t0;
   if (span <= 0) return null;
 
-  let lowIndex = 0;
-  for (let i = 1; i < s.length; i++) if (s[i].price < s[lowIndex].price) lowIndex = i;
+  const lowIndex = lowIndexOf(s);
 
   const prices = s.map(p => p.price);
   const lo = Math.min(...prices);
@@ -480,8 +252,7 @@ export function historyEntries(points: PricePoint[], now: Date = new Date()): Hi
   if (kept.length === 0) return [];
 
   const distinct = new Set(kept.map(p => p.price)).size;
-  let lowIndex = 0;
-  for (let i = 1; i < kept.length; i++) if (kept[i].price < kept[lowIndex].price) lowIndex = i;
+  const lowIndex = lowIndexOf(kept);
 
   const out: HistoryEntry[] = kept.map((p, i) => {
     const prev = i > 0 ? kept[i - 1] : null;
@@ -548,8 +319,7 @@ export function historyChart(
 
   let low: HistoryChart['low'] = null;
   if (new Set(prices).size > 1) {
-    let li = 0;
-    for (let i = 1; i < s.length; i++) if (s[i].price < s[li].price) li = i;
+    const li = lowIndexOf(s);
     low = { x: Math.min(1, (Date.parse(s[li].at) - t0) / span), y: y(s[li].price) };
   }
 
