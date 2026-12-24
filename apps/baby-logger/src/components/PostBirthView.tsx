@@ -1,8 +1,11 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { mergePending, QUEUE_EVENT, restoreEvent, saveDelete } from '../lib/eventQueue';
+import { sessionState } from '../lib/session';
+import { readSnapshot, snapshotTime, writeCount, writeSnapshot, type Snapshot } from '../lib/snapshot';
+import { withTimeout } from '../lib/timeout';
 import type {
-  Baby, UserProfile, FeedEvent, SleepEvent, NappyEvent, WeightEvent, TimelineEvent, EventTable, Logged,
+  Baby, FeedEvent, SleepEvent, NappyEvent, WeightEvent, TimelineEvent, EventTable, Logged,
 } from '../types';
 import QuickLog from './QuickLog';
 import Timeline from './Timeline';
@@ -44,6 +47,38 @@ interface Props {
 type Modal = 'feed' | 'sleep' | 'nappy' | 'weight' | 'growth' | 'settings' | 'timer' | 'guide' | null;
 
 const PAGE_SIZE = 50;
+const READ_TIMEOUT_MS = 15_000;
+/** How long a read may take before the screen says its rows may be old. */
+const SLOW_MS = 1_500;
+const RECHECK_MS = 60_000;
+const RETRY_READ_MS = 15_000;
+
+/** Everything on the main screen, or null when any of it could not be read.
+ *  Signed-out requests are not sent: they would read as an empty log. */
+async function readServer(babyId: string, limit: number): Promise<Snapshot | null> {
+  if ((await sessionState()).kind !== 'in') return null;
+  const sb = supabase();
+  const abort = new AbortController();
+  const events = (table: EventTable, order: string) => sb.from(table).select('*')
+    .eq('baby_id', babyId).order(order, { ascending: false }).limit(limit).abortSignal(abort.signal);
+  try {
+    const at = Date.now();
+    const [f, s, n, w, p] = await withTimeout(Promise.all([
+      events('feed_events', 'started_at'),
+      events('sleep_events', 'started_at'),
+      events('nappy_events', 'logged_at'),
+      events('weight_events', 'measured_at'),
+      sb.from('profiles').select('*').abortSignal(abort.signal),
+    ]), READ_TIMEOUT_MS, () => abort.abort());
+    if (!f.data || !s.data || !n.data || !w.data || !p.data) return null;
+    return {
+      babyId, at, profiles: p.data,
+      rows: { feed_events: f.data, sleep_events: s.data, nappy_events: n.data, weight_events: w.data },
+    };
+  } catch {
+    return null;
+  }
+}
 
 /** How long "Feed logged · Undo" stays up. Long enough to notice a mis-tap
  *  with a baby in the other arm, short enough not to sit over the buttons. */
@@ -55,11 +90,25 @@ interface Toast {
 }
 
 export default function PostBirthView({ baby, displayName, userId, onBabyUpdate, onSignOut }: Props) {
-  const [feeds, setFeeds] = useState<FeedEvent[]>([]);
-  const [sleeps, setSleeps] = useState<SleepEvent[]>([]);
-  const [nappies, setNappies] = useState<NappyEvent[]>([]);
-  const [weights, setWeights] = useState<WeightEvent[]>([]);
-  const [profiles, setProfiles] = useState<UserProfile[]>([]);
+  // What the server last said, with anything still in the offline queue merged
+  // on top, so a feed or sleep logged in a dead spot is on screen the moment it
+  // is tapped. `redraw` re-reads both; it runs on every queue change.
+  const [rev, setRev] = useState(0);
+  const redraw = useCallback(() => setRev((n) => n + 1), []);
+  const { feeds, sleeps, nappies, weights, profiles, readAt } = useMemo(() => {
+    const snap = readSnapshot(baby.id);
+    const rows = <T extends { id: string }>(table: EventTable) =>
+      mergePending<T>((snap?.rows[table] ?? []) as unknown as T[], table);
+    return {
+      feeds: rows<FeedEvent>('feed_events'),
+      sleeps: rows<SleepEvent>('sleep_events'),
+      nappies: rows<NappyEvent>('nappy_events'),
+      weights: rows<WeightEvent>('weight_events'),
+      profiles: snap?.profiles ?? [],
+      readAt: snap?.at ?? null,
+    };
+  }, [baby.id, rev]);
+  const [freshness, setFreshness] = useState<'fresh' | 'checking' | 'failed'>('fresh');
   const [modal, setModal] = useState<Modal>(null);
   // The WHO tables (~44 KB) load only once there is a weight to place.
   const [who, setWho] = useState<Lms | null>(null);
@@ -101,30 +150,74 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
 
   const activeSleep = sleeps.find((s) => !s.ended_at) ?? null;
 
-  // Anything still sitting in the offline queue is merged in on top of what
-  // the server returned, so a feed or sleep logged in a dead spot is on screen
-  // the moment it is tapped rather than only after the next sync.
-  const loadData = useCallback(async () => {
-    const sb = supabase();
-    const [f, s, n, w, p] = await Promise.all([
-      sb.from('feed_events').select('*').eq('baby_id', baby.id).order('started_at', { ascending: false }).limit(PAGE_SIZE * timelinePage),
-      sb.from('sleep_events').select('*').eq('baby_id', baby.id).order('started_at', { ascending: false }).limit(PAGE_SIZE * timelinePage),
-      sb.from('nappy_events').select('*').eq('baby_id', baby.id).order('logged_at', { ascending: false }).limit(PAGE_SIZE * timelinePage),
-      sb.from('weight_events').select('*').eq('baby_id', baby.id).order('measured_at', { ascending: false }).limit(PAGE_SIZE * timelinePage),
-      sb.from('profiles').select('*'),
-    ]);
-    // Falling back to `prev` rather than `[]` when the query fails: offline it
-    // returns null, and emptying the list would blank out the whole history
-    // just when there is no way to fetch it again. Re-merging over the previous
-    // merged list is safe — rows are keyed by id, so nothing doubles up.
-    setFeeds(prev => mergePending<FeedEvent>(f.data ?? prev, 'feed_events'));
-    setSleeps(prev => mergePending<SleepEvent>(s.data ?? prev, 'sleep_events'));
-    setNappies(prev => mergePending<NappyEvent>(n.data ?? prev, 'nappy_events'));
-    setWeights(prev => mergePending<WeightEvent>(w.data ?? prev, 'weight_events'));
-    if (p.data) setProfiles(p.data);
-  }, [baby.id, timelinePage]);
+  // One read at a time, all or nothing: half a read shown as current is the
+  // quiet kind of wrong. A read that fails changes no rows, only says so.
+  const lastOk = useRef(0);
+  const reading = useRef(false);
+  const readAgain = useRef(false);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
 
-  useEffect(() => { loadData(); }, [loadData]);
+  // By ref: "load more" during a read must raise the limit of the re-read.
+  const limit = useRef(PAGE_SIZE);
+  limit.current = PAGE_SIZE * timelinePage;
+
+  const loadData = useCallback(async () => {
+    redraw();
+    if (reading.current) { readAgain.current = true; return; }
+    reading.current = true;
+    // Quick answers never show "checking"; a slow one does, over rows whose
+    // age is given.
+    const slow = setTimeout(() => {
+      if (alive.current) setFreshness((f) => (f === 'failed' ? f : 'checking'));
+    }, SLOW_MS);
+    try {
+      do {
+        readAgain.current = false;
+        const before = writeCount();
+        const snap = await readServer(baby.id, limit.current);
+        if (!alive.current) return;
+        if (!snap) {
+          setFreshness('failed');
+          return;
+        }
+        // An entry was accepted while this was on its way, so the reply may
+        // predate it: showing it would take the entry off the screen again.
+        if (writeCount() !== before) { readAgain.current = true; continue; }
+        writeSnapshot(snap);
+        lastOk.current = Date.now();
+        clearTimeout(slow);
+        setFreshness('fresh');
+        redraw();
+      } while (readAgain.current);
+    } finally {
+      clearTimeout(slow);
+      reading.current = false;
+    }
+  }, [baby.id, redraw]);
+
+  useEffect(() => { void loadData(); }, [loadData, timelinePage]);
+  const loadRef = useRef(loadData);
+  loadRef.current = loadData;
+
+  // The live socket can die without anyone being told, and a read can fail.
+  // Either way, look again: soon after a failure, and once a minute otherwise,
+  // so "nothing new" on screen always means the server said so just now.
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastOk.current >= RECHECK_MS || freshness === 'failed') void loadRef.current();
+    }, RETRY_READ_MS);
+    const now = () => { void loadRef.current(); };
+    window.addEventListener('online', now);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener('online', now);
+    };
+  }, [freshness]);
 
   // Live sync between the two phones. A feed logged on one appears on the
   // other within a second or two, instead of waiting for someone to reload —
@@ -135,8 +228,6 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
   // the app reloads as well; the socket is the fast path, the visibility
   // reload is what makes it correct. RLS applies to Realtime exactly as to
   // queries, so only a signed-in household member receives anything.
-  const loadRef = useRef(loadData);
-  loadRef.current = loadData;
   useEffect(() => {
     const sb = supabase();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -181,6 +272,7 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const onQueueChange = () => {
+      redraw();
       clearTimeout(timer);
       timer = setTimeout(() => { void loadData(); }, 250);
     };
@@ -189,7 +281,7 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
       clearTimeout(timer);
       window.removeEventListener(QUEUE_EVENT, onQueueChange);
     };
-  }, [loadData]);
+  }, [loadData, redraw]);
 
   function buildTimeline(): TimelineEvent[] {
     return [
@@ -321,6 +413,14 @@ export default function PostBirthView({ baby, displayName, userId, onBabyUpdate,
       </header>
 
       <div style={styles.content}>
+        {freshness !== 'fresh' && (freshness === 'failed' || readAt !== null) && (
+          <div role="status" style={styles.stale}>
+            {freshness === 'failed' ? "Can't reach the server. " : 'Checking for newer entries. '}
+            {readAt === null
+              ? 'Earlier entries will show once it can. You can still log.'
+              : `This is from ${snapshotTime(readAt, now)}, so anything logged on another phone since then isn't here yet.`}
+          </div>
+        )}
         <SummaryCards feeds={feeds} sleeps={sleeps} nappies={nappies} />
         {(track || next || weight || poo || visit) && (
           <GuidePanel
@@ -451,6 +551,15 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: '0.72rem',
     color: 'var(--muted)',
     marginTop: 2,
+  },
+  stale: {
+    border: '1px solid var(--nappy)',
+    borderRadius: 'var(--radius)',
+    color: 'var(--text)',
+    padding: '8px 12px',
+    marginBottom: 12,
+    fontSize: '0.8rem',
+    lineHeight: 1.45,
   },
   toast: {
     // Fixed just above the quick-log bar, whatever the scroll position.

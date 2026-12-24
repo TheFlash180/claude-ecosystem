@@ -26,33 +26,49 @@ function tableOf(t: string) {
   return serverRows.get(t)!;
 }
 
+/** Force the next writes to answer with this error instead. */
+let failWith: { code?: string; message: string } | null;
+/** The library's answer to "who is signed in", and what the phone stores. */
+let auth: 'in' | 'expired' | 'out';
+
+/** Real queries are awaited after .abortSignal(); so are these. */
+const query = (run: () => Promise<unknown>) => ({ abortSignal: () => run() });
+
+vi.mock('../session', () => ({
+  sessionState: async () => ({ kind: auth === 'expired' ? 'unreachable' : auth }),
+}));
+
 vi.mock('../supabase', () => ({
   supabase: () => ({
     from(table: string) {
       return {
-        async insert(row: Record<string, unknown>) {
+        insert: (row: Record<string, unknown>) => query(async () => {
           duringWrite?.();
-          if (rejectTables.has(table)) return { error: { message: 'column "x" does not exist' } };
+          if (rejectTables.has(table)) return { error: { code: 'PGRST204', message: "Could not find the 'x' column" } };
+          if (failWith) return { error: failWith };
+          if (tableOf(table).has(String(row.id))) return { error: { code: '23505', message: `duplicate key value violates unique constraint "${table}_pkey"` } };
           if (!online || failNetwork > 0) { failNetwork--; return { error: { message: 'Failed to fetch' } }; }
           applied.push({ table, kind: 'insert', row });
           tableOf(table).set(String(row.id), { ...row });
           return { error: null };
-        },
+        }),
         delete() {
           return {
-            async eq(_col: string, id: string) {
+            eq: (_col: string, id: string) => query(async () => {
               duringWrite?.();
+              if (failWith) return { error: failWith };
               if (!online || failNetwork > 0) { failNetwork--; return { error: { message: 'Failed to fetch' } }; }
               applied.push({ table, kind: 'delete', row: {}, id });
               // Like PostgREST: deleting a row that is not there is no error.
               tableOf(table).delete(id);
               return { error: null };
-            },
+            }),
           };
         },
         update(patch: Record<string, unknown>) {
           return {
-            async eq(_col: string, id: string) {
+            eq: (_col: string, id: string) => query(async () => {
+              if (failWith) return { error: failWith };
               if (!online || failNetwork > 0) { failNetwork--; return { error: { message: 'Failed to fetch' } }; }
               applied.push({ table, kind: 'update', row: patch, id });
               const existing = tableOf(table).get(id);
@@ -61,7 +77,7 @@ vi.mock('../supabase', () => ({
               // sleep bug invisible.
               if (existing) tableOf(table).set(id, { ...existing, ...patch });
               return { error: null };
-            },
+            }),
           };
         },
       };
@@ -77,6 +93,8 @@ beforeEach(async () => {
   failNetwork = 0;
   rejectTables = new Set();
   duringWrite = null;
+  failWith = null;
+  auth = 'in';
 
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => store[k] ?? null,
@@ -251,21 +269,23 @@ describe('flushQueue', () => {
     expect(applied).toHaveLength(2);
   });
 
-  it('drops a row the server permanently rejects rather than jamming', async () => {
+  it('sets aside a row the server permanently rejects rather than jamming', async () => {
     online = false;
-    const { saveEvent, flushQueue, queueLength } = await load();
+    const { saveEvent, flushQueue, queueLength, rejectedOps } = await load();
     await saveEvent('bad_table', { started_at: '1' });
     await saveEvent('feed_events', { started_at: '2' });
 
     online = true;
-    // The first row can never succeed. It must be discarded rather than
-    // retried forever, or every event logged after it is stuck behind it.
+    // The first row can never succeed. It must leave the queue rather than be
+    // retried forever, or every event logged after it is stuck behind it. It
+    // must not vanish either: the app shows what was set aside.
     rejectTables.add('bad_table');
 
     expect(await flushQueue()).toBe(1);
     expect(queueLength()).toBe(0);
     expect(applied).toHaveLength(1);
     expect(applied[0].row.started_at).toBe('2');
+    expect(rejectedOps().map((o) => o.payload.started_at)).toEqual(['1']);
   });
 
   it('keeps an event logged mid-flush when the row ahead of it is rejected', async () => {
@@ -428,4 +448,127 @@ describe('delete and undo', () => {
     expect(queueLength()).toBe(0);
     expect(tableOf('feed_events').has('f1')).toBe(true);
   });
+});
+
+describe('nothing is lost to a bad moment', () => {
+  const moments = [
+    { message: 'Service Unavailable' },
+    { message: '' },
+    { message: 'Too many requests' },
+    { code: 'PGRST301', message: 'JWT expired' },
+    { code: 'PGRST002', message: 'Could not query the database for the schema cache' },
+    { code: '42501', message: 'permission denied for table feed_events' },
+    { code: '57014', message: 'canceling statement due to statement timeout' },
+    { code: '25006', message: 'cannot execute INSERT in a read-only transaction' },
+  ];
+  for (const err of moments) {
+    it(`keeps a queued feed through "${err.code ?? err.message}"`, async () => {
+      online = false;
+      const { saveEvent, flushQueue, queueLength, rejectedOps } = await load();
+      await saveEvent('feed_events', { id: 'f1', started_at: 't' });
+      online = true;
+      failWith = err;
+      expect(await flushQueue()).toBe(0);
+      expect(queueLength()).toBe(1);
+      expect(rejectedOps()).toEqual([]);
+      failWith = null;
+      expect(await flushQueue()).toBe(1);
+      expect(tableOf('feed_events').has('f1')).toBe(true);
+    });
+  }
+
+  it('queues a new entry when the server is down, instead of handing it back', async () => {
+    failWith = { message: 'Service Unavailable' };
+    const { saveEvent, queueLength } = await load();
+    expect(await saveEvent('feed_events', { started_at: 't' })).toBe('queued');
+    expect(queueLength()).toBe(1);
+  });
+
+  it('sends nothing while signed out or unable to renew, and keeps it all', async () => {
+    const { saveEvent, saveUpdate, flushQueue, queueLength } = await load();
+    auth = 'expired';
+    expect(await saveEvent('feed_events', { id: 'f1', started_at: 't' })).toBe('queued');
+    auth = 'out';
+    expect(await saveUpdate('sleep_events', 's1', { ended_at: 'u' })).toBe('queued');
+    expect(await flushQueue()).toBe(0);
+    expect(queueLength()).toBe(2);
+    expect(applied).toHaveLength(0);
+    auth = 'in';
+    expect(await flushQueue()).toBe(2);
+  });
+
+  it('says so when the phone has no room, rather than "saved"', async () => {
+    online = false;
+    vi.stubGlobal('localStorage', {
+      getItem: () => null, removeItem: () => {}, setItem: () => { throw new Error('QuotaExceededError'); },
+    });
+    const { saveEvent } = await load();
+    expect(await saveEvent('feed_events', { started_at: 't' })).toBe('error');
+  });
+});
+
+describe('an entry whose answer never came back', () => {
+  it('counts as saved when the server turns out to have it', async () => {
+    const { saveEvent, flushQueue, queueLength, rejectedOps } = await load();
+    failNetwork = 1;
+    expect(await saveEvent('feed_events', { id: 'f1', started_at: 't' })).toBe('queued');
+    tableOf('feed_events').set('f1', { id: 'f1' }); // it had landed after all
+    expect(await flushQueue()).toBe(1);
+    expect(queueLength()).toBe(0);
+    expect(rejectedOps()).toEqual([]);
+  });
+
+  it('is deleted on the server too, not just taken off the queue', async () => {
+    const { saveEvent, saveDelete, flushQueue } = await load();
+    failNetwork = 1;
+    await saveEvent('feed_events', { id: 'f1', started_at: 't' });
+    tableOf('feed_events').set('f1', { id: 'f1' });
+    expect(await saveDelete('feed_events', 'f1')).toBe('queued');
+    await flushQueue();
+    expect(tableOf('feed_events').has('f1')).toBe(false);
+  });
+});
+
+describe('refused entries', () => {
+  it('take their queued edits along, and both go through on a retry', async () => {
+    online = false;
+    const { saveEvent, saveUpdate, flushQueue, queueLength, rejectedOps, retryRejected } = await load();
+    await saveEvent('sleep_events', { id: 's1', started_at: 't' });
+    await saveUpdate('sleep_events', 's1', { ended_at: 'u' });
+    await saveEvent('feed_events', { id: 'f1', started_at: 't' });
+    online = true;
+    rejectTables.add('sleep_events');
+    expect(await flushQueue()).toBe(1);
+    expect(queueLength()).toBe(0);
+    expect(rejectedOps().map((o) => o.kind)).toEqual(['insert', 'update']);
+
+    rejectTables.clear();
+    retryRejected();
+    expect(rejectedOps()).toEqual([]);
+    expect(await flushQueue()).toBe(2);
+    expect(tableOf('sleep_events').get('s1')!.ended_at).toBe('u');
+  });
+
+  it('are forgotten when the entry had been deleted anyway', async () => {
+    online = false;
+    const { saveEvent, saveDelete, flushQueue, queueLength, rejectedOps } = await load();
+    await saveEvent('sleep_events', { id: 's1', started_at: 't' });
+    online = true;
+    rejectTables.add('sleep_events');
+    duringWrite = () => { duringWrite = null; void saveDelete('sleep_events', 's1'); };
+    await flushQueue();
+    expect(queueLength()).toBe(0);
+    expect(rejectedOps()).toEqual([]);
+  });
+});
+
+it('a newer edit waits behind an older one still queued', async () => {
+  const { saveEvent, saveUpdate, flushQueue } = await load();
+  await saveEvent('sleep_events', { id: 's1', started_at: 't' });
+  online = false;
+  await saveUpdate('sleep_events', 's1', { ended_at: 'old' });
+  online = true;
+  expect(await saveUpdate('sleep_events', 's1', { ended_at: 'new' })).toBe('queued');
+  await flushQueue();
+  expect(tableOf('sleep_events').get('s1')!.ended_at).toBe('new');
 });
