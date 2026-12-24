@@ -1,30 +1,22 @@
 // Price Watch notifier (copy of record — deployed as notify-pricewatch).
 // Daily at 04:35 UTC (06:35 SAST), after the sync.
 //
-// The alert rules here mirror alertFor() in the app's src/lib/price.ts, and
-// the reasoning for each threshold lives there with its tests. Keep the two in
-// step: a rule that fires on the server but not in the UI makes the app look
-// like it is lying. A test reads this file and checks the two agree.
+// What is worth a push is decided in ./alert.ts, which the app's vitest tests
+// against real price histories.
 //
 // pricewatch_notified is keyed on (track, price row), so re-running is
 // idempotent while a genuine second drop still alerts.
 //
 // A track is judged on the best in-stock price across its shops: its own
 // product plus every confirmed link (pricewatch_links). The alert names the
-// shop the price is at. With no links this is exactly the old per-product
-// rule: the newest point against the one it replaced.
+// shop the price is at.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import webpush from "npm:web-push@3.6.7";
+import { type Alert, type AlertKind, judge, type Offer, type Point, POINTS_PER_PRODUCT } from "./alert.ts";
 
 const VAPID_PUBLIC = "BF_60p2HomjlU_xRcc8PvJv2_OetD7RRwNGUotulZ3iHQDKOTSIerxPr1viFH50s715Jco3mb6v-VXrzqNJntIw";
 
-/** Mirrors MIN_DROP_PCT / MIN_DROP_RAND in src/lib/price.ts. */
-const MIN_DROP_PCT = 3;
-const MIN_DROP_RAND = 20;
-/** Or this much, which only ever matters under R200. */
-const CHEAP_DROP_PCT = 10;
-const CHEAP_DROP_RAND = 5;
 /** A cap per device per run, so a bulk repricing cannot flood a phone. */
 const MAX_PER_DEVICE = 6;
 
@@ -41,41 +33,6 @@ async function ensureVapid(sb: SupabaseClient): Promise<boolean> {
   webpush.setVapidDetails("https://theflash180.github.io/claude-ecosystem/", VAPID_PUBLIC, key);
   vapidReady = true;
   return true;
-}
-
-type AlertKind = "target" | "drop" | "restock" | null;
-
-interface AlertInput {
-  previous: number | null;
-  current: number;
-  targetPrice: number | null;
-  wasInStock: boolean;
-  inStock: boolean;
-}
-
-function alertFor(i: AlertInput): AlertKind {
-  // Out of stock is not a price event, and a retailer zeroing a price on
-  // delist must never read as the bargain of the century.
-  if (!i.inStock || i.current <= 0) return null;
-
-  // At or under target: the first crossing alerts, and so does every further
-  // drop while it stays under — the noise thresholds below deliberately do not
-  // apply to a price you explicitly asked about. `current < previous` is what
-  // stops a price that has not moved from alerting again.
-  if (i.targetPrice !== null && i.current <= i.targetPrice) {
-    if (i.previous === null || i.current < i.previous) return "target";
-  }
-
-  if (!i.wasInStock && i.inStock) return "restock";
-
-  if (i.previous !== null && i.current < i.previous) {
-    const pct = i.previous === 0 ? 0 : ((i.current - i.previous) / i.previous) * 100;
-    const delta = i.current - i.previous;
-    if (Math.abs(pct) >= MIN_DROP_PCT && Math.abs(delta) >= MIN_DROP_RAND) return "drop";
-    // R20 is most of a pack of wipes: a big cut on a cheap thing counts too.
-    if (Math.abs(pct) >= CHEAP_DROP_PCT && Math.abs(delta) >= CHEAP_DROP_RAND) return "drop";
-  }
-  return null;
 }
 
 function rand(v: number): string {
@@ -104,8 +61,11 @@ const SHOP_LABEL: Record<string, string> = {
 };
 /** A shop not read in this long is left out of the comparison. */
 const FRESH_HOURS = 48;
+/** Products per price read, so one read stays under the API's 1000 rows,
+ *  past which it is cut without an error. */
+const PRODUCTS_PER_READ = Math.floor(1000 / POINTS_PER_PRODUCT);
 
-function message(kind: Exclude<AlertKind, null>, title: string, cur: number, prev: number | null, shop = "") {
+function message(kind: Exclude<AlertKind, null>, title: string, cur: number, prev: number | null, shop = "", lowestInDays: number | null = null) {
   const at = shop ? ` at ${shop}` : "";
   switch (kind) {
     case "target": {
@@ -118,9 +78,10 @@ function message(kind: Exclude<AlertKind, null>, title: string, cur: number, pre
       return { title: `\u{1F4E6} Back in stock${at} — ${rand(cur)}`, body: title };
     case "drop": {
       const pct = prev && prev > 0 ? Math.round(((prev - cur) / prev) * 100) : 0;
+      const low = lowestInDays !== null && lowestInDays >= 2 ? `, lowest in ${lowestInDays} days` : "";
       return {
         title: `\u{1F4C9} ${rand(cur)}${at}${pct > 0 ? ` (${pct}% off)` : ""}`,
-        body: prev ? `${title} — was ${rand(prev)}` : title,
+        body: prev ? `${title} — was ${rand(prev)}${low}` : title,
       };
     }
   }
@@ -181,22 +142,25 @@ Deno.serve(async (req) => {
     ...(linkRes.data ?? []).map((l: any) => l.product_id as string),
   ])];
 
-  const [prodRes, priceRes] = await Promise.all([
-    sb.from("pricewatch_products")
-      .select("id, title, retailer, last_checked_at, delisted_at").in("id", productIds),
-    // The newest two points per product, by RPC: one big read would be cut
-    // at 1000 rows without an error, and a product whose newest point fell
-    // past the cut would simply never alert.
-    sb.rpc("pricewatch_recent_prices", { p_ids: productIds, p_n: 2 }),
-  ]);
-  if (prodRes.error ?? priceRes.error) {
-    return new Response(JSON.stringify({ error: (prodRes.error ?? priceRes.error)!.message }), { status: 500 });
+  const chunks: string[][] = [];
+  for (let i = 0; i < productIds.length; i += PRODUCTS_PER_READ) {
+    chunks.push(productIds.slice(i, i + PRODUCTS_PER_READ));
   }
+  const [prodReads, priceReads] = await Promise.all([
+    Promise.all(chunks.map(ids => sb.from("pricewatch_products")
+      .select("id, title, retailer, last_checked_at, delisted_at").in("id", ids))),
+    Promise.all(chunks.map(ids =>
+      sb.rpc("pricewatch_recent_prices", { p_ids: ids, p_n: POINTS_PER_PRODUCT }))),
+  ]);
+  const readErr = [...prodReads, ...priceReads].find(r => r.error)?.error;
+  if (readErr) return new Response(JSON.stringify({ error: readErr.message }), { status: 500 });
 
-  const products = new Map<string, any>((prodRes.data ?? []).map((p: any) => [p.id, p]));
-  const recent = new Map<string, any[]>();
-  for (const r of priceRes.data ?? []) {
-    recent.set(r.product_id, [...(recent.get(r.product_id) ?? []), r]);
+  const products = new Map<string, any>(prodReads.flatMap(r => r.data ?? []).map((p: any) => [p.id, p]));
+  const recent = new Map<string, Point[]>();
+  for (const r of priceReads.flatMap(r => (r.data ?? []) as (Point & { product_id: string })[])) {
+    const list = recent.get(r.product_id) ?? [];
+    list.push(r);
+    recent.set(r.product_id, list);
   }
   for (const list of recent.values()) {
     list.sort((a, b) => Date.parse(b.captured_at) - Date.parse(a.captured_at) || b.id - a.id);
@@ -218,92 +182,36 @@ Deno.serve(async (req) => {
     subsByDevice.set(s.device_token_hash, list);
   }
 
-  interface Pending {
-    track: any; kind: Exclude<AlertKind, null>;
-    /** The row that triggered it: what pricewatch_notified is keyed on. */
-    point: any;
-    /** The best price now, and the best before this change. */
-    price: number; prev: number | null;
-    shop: string; title: string;
-  }
+  interface Pending { track: any; alert: Alert; shop: string; title: string }
   const perDevice = new Map<string, Pending[]>();
   const now = Date.now();
 
   for (const t of tracks) {
     // Only shops read in the last two days take part. A shop that has gone
     // unreadable drops out rather than lending yesterday's price to today.
-    const offers = [
-      { productId: t.product_id as string, since: Date.parse(t.created_at) },
+    const offers: Offer[] = [
+      { productId: t.product_id as string, since: Date.parse(t.created_at), linked: false },
       ...(linksByTrack.get(t.id) ?? []).map((l: any) => ({
         productId: l.product_id as string,
         since: Math.max(Date.parse(t.created_at), Date.parse(l.decided_at ?? t.created_at)),
+        linked: true,
       })),
-    ].filter(o => {
+    ].map(o => ({ ...o, points: recent.get(o.productId) ?? [] })).filter(o => {
       const p = products.get(o.productId);
       return p && !p.delisted_at && p.last_checked_at &&
         now - Date.parse(p.last_checked_at) <= FRESH_HOURS * 3600_000 &&
-        (recent.get(o.productId) ?? []).length > 0;
+        o.points.length > 0;
     });
-    if (offers.length === 0) continue;
 
-    // The newest change across the offers is the event being judged.
-    let event: any = null;
-    let eventOffer: typeof offers[number] | null = null;
-    for (const o of offers) {
-      const cur = recent.get(o.productId)![0];
-      if (!event || Date.parse(cur.captured_at) > Date.parse(event.captured_at)) { event = cur; eventOffer = o; }
-    }
-    if (already.has(`${t.id}|${event.id}`)) continue;
+    const alert = judge(offers, t.target_price === null ? null : Number(t.target_price));
+    if (!alert || already.has(`${t.id}|${alert.event.id}`)) continue;
 
-    // A track only reports movement that happened after it existed, and a
-    // linked shop only after it was linked. Without this, adding a product,
-    // or confirming a cheaper shop for it, would push about a price that was
-    // already there — which the card already shows.
-    if (Date.parse(event.captured_at) < eventOffer!.since) continue;
-
-    // The best in-stock price now, and the best just before this event: the
-    // event's own product contributes the point it replaced, every other
-    // offer its newest point (which is older than the event by definition).
-    const before = (o: typeof offers[number]) => {
-      const list = recent.get(o.productId)!;
-      return o === eventOffer ? list[1] ?? null : list[0];
-    };
-    let best: { price: number; productId: string; point: any } | null = null;
-    let prevBest: number | null = null;
-    let wasInStock = false;
-    let hadPrev = false;
-    for (const o of offers) {
-      const cur = recent.get(o.productId)![0];
-      if (cur.in_stock && (!best || Number(cur.price) < best.price)) {
-        best = { price: Number(cur.price), productId: o.productId, point: cur };
-      }
-      const b = before(o);
-      if (b) {
-        hadPrev = true;
-        if (b.in_stock) {
-          wasInStock = true;
-          if (prevBest === null || Number(b.price) < prevBest) prevBest = Number(b.price);
-        }
-      }
-    }
-    if (!best) continue;
-
-    const kind = alertFor({
-      previous: prevBest,
-      current: best.price,
-      targetPrice: t.target_price === null ? null : Number(t.target_price),
-      wasInStock: hadPrev ? wasInStock : true,
-      inStock: true,
-    });
-    if (!kind) continue;
-
-    const bestProduct = products.get(best.productId);
     const list = perDevice.get(t.device_token_hash) ?? [];
     // The alert is about the best price, but it is keyed on the event row,
     // so re-running is idempotent and the next change alerts afresh.
     list.push({
-      track: t, kind, point: event, price: best.price, prev: prevBest,
-      shop: SHOP_LABEL[bestProduct?.retailer] ?? "",
+      track: t, alert,
+      shop: SHOP_LABEL[products.get(alert.productId)?.retailer] ?? "",
       title: products.get(t.product_id)?.title ?? "Tracked product",
     });
     perDevice.set(t.device_token_hash, list);
@@ -319,21 +227,21 @@ Deno.serve(async (req) => {
     const subs = subsByDevice.get(device) ?? [];
     // Biggest saving first, so whatever gets through the cap is the alert
     // worth reading.
-    const saving = (a: Pending) => (a.prev ?? 0) - a.price;
+    const saving = (a: Pending) => (a.alert.prev ?? 0) - a.alert.price;
     alerts.sort((a, b) => saving(b) - saving(a));
 
     for (const [i, a] of alerts.entries()) {
       if (i >= MAX_PER_DEVICE) {
         suppressed++;
-        marks.push({ track_id: a.track.id, price_id: a.point.id, kind: a.kind });
+        marks.push({ track_id: a.track.id, price_id: a.alert.event.id, kind: a.alert.kind });
         continue;
       }
       if (subs.length === 0) {
-        marks.push({ track_id: a.track.id, price_id: a.point.id, kind: a.kind });
+        marks.push({ track_id: a.track.id, price_id: a.alert.event.id, kind: a.alert.kind });
         continue;
       }
 
-      const msg = message(a.kind, a.title, a.price, a.prev, a.shop);
+      const msg = message(a.alert.kind, a.title, a.alert.price, a.alert.prev, a.shop, a.alert.lowestInDays);
 
       let delivered = false;
       for (const sub of subs) {
@@ -353,7 +261,7 @@ Deno.serve(async (req) => {
       }
       // Only record a send that actually reached somewhere, so a total
       // delivery failure retries tomorrow rather than being lost.
-      if (delivered) marks.push({ track_id: a.track.id, price_id: a.point.id, kind: a.kind });
+      if (delivered) marks.push({ track_id: a.track.id, price_id: a.alert.event.id, kind: a.alert.kind });
     }
   }
 

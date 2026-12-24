@@ -596,56 +596,6 @@ export function heldLabel(days: number): string {
   return `${d} day${d === 1 ? '' : 's'}`;
 }
 
-/** What the notifier decides on. Kept here so the app and the edge function
- *  can be reasoned about together, and so it is covered by these tests. */
-export interface AlertInput {
-  previous: number | null;
-  current: number;
-  targetPrice: number | null;
-  wasInStock: boolean;
-  inStock: boolean;
-}
-
-export type AlertKind = 'target' | 'drop' | 'restock' | null;
-
-/** Ignore trivial moves. A R3 wobble on a R7 000 laptop is noise, and an app
- *  that pushes noise gets its notifications turned off. */
-const MIN_DROP_PCT = 3;
-const MIN_DROP_RAND = 20;
-/** Or this much, which only ever matters under R200. */
-const CHEAP_DROP_PCT = 10;
-const CHEAP_DROP_RAND = 5;
-
-export function alertFor(i: AlertInput): AlertKind {
-  // Out of stock is not a price event, and a retailer zeroing a price on
-  // delist must never read as the bargain of the century.
-  if (!i.inStock || i.current <= 0) return null;
-
-  // At or under the target you set: the first crossing alerts, and so does
-  // every further drop while it stays under. A target is an explicit statement
-  // of interest, so the noise thresholds below deliberately do not apply to it
-  // — under target, a small drop is still the thing you asked to hear about.
-  //
-  // `current < previous` is what stops the nagging: a price that has not moved
-  // does not alert, however long it sits under target. The series is sparse
-  // (sync-pricewatch writes a row only when price or stock changes) so a flat
-  // price usually produces no new row to judge at all, and pricewatch_notified
-  // is keyed per price row — this is the third guard, not the only one.
-  if (i.targetPrice !== null && i.current <= i.targetPrice) {
-    if (i.previous === null || i.current < i.previous) return 'target';
-  }
-
-  if (!i.wasInStock && i.inStock) return 'restock';
-
-  if (i.previous !== null && i.current < i.previous) {
-    const c = change(i.previous, i.current);
-    if (Math.abs(c.pct) >= MIN_DROP_PCT && Math.abs(c.delta) >= MIN_DROP_RAND) return 'drop';
-    // R20 is most of a pack of wipes: a big cut on a cheap thing counts too.
-    if (Math.abs(c.pct) >= CHEAP_DROP_PCT && Math.abs(c.delta) >= CHEAP_DROP_RAND) return 'drop';
-  }
-  return null;
-}
-
 /** Takealot product URLs carry the id in the last path segment, e.g.
  *  .../some-slug/PLID100228371. Accepts a bare PLID or id too, so pasting
  *  from anywhere in the app works. */

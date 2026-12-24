@@ -207,8 +207,14 @@ counted shop. The rules that make it trustworthy, all deliberate:
   asks about a pair only when brand, size, count and range agree
   (`packScore`), and it searches with the size in the query. The add sheet's
   "For the baby" buttons search Takealot only, cheapest per unit first.
-- **A drop alerts at 3% and R20, or 10% and R5**, so a special on a R69 pack
-  of wipes is heard. `alertFor` in `price.ts` and the notifier stay in step.
+- **A drop has to beat every price of the last 30 days**, by 3% and R20 or by
+  10% and R5 (so a special on a R69 pack of wipes is heard). Measured against
+  yesterday's price instead, seven products sent 57 alerts in four months,
+  mostly a price coming back down to where it was the week before. A target
+  skips all of that: every dip under it alerts. "Back in stock" needs a price
+  within 10% of the target or, with no target, 3 days away. The rules are
+  `notify-pricewatch/alert.ts`, which the app's vitest replays over real
+  histories: change a rule there and read what the replay says.
 - Links are device-scoped through the track (`pricewatch_list_links`,
   `pricewatch_decide_link`, `pricewatch_add_link`); the table itself has no
   policy and is granted to `service_role` only. `pricewatch_products.watched`
