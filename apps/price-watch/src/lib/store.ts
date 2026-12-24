@@ -65,6 +65,15 @@ export async function searchProducts(query: string): Promise<SearchOutcome> {
   }
 }
 
+/** Several searches as one. Some failing still gives what the others found;
+ *  only all of them failing is an error. */
+export async function searchMany(queries: string[]): Promise<SearchOutcome> {
+  const all = await Promise.all(queries.map(searchProducts));
+  const ok = all.filter(o => o.error === null);
+  if (ok.length === 0) return { results: [], error: all[0]?.error ?? 'Search is unavailable right now' };
+  return { results: ok.flatMap(o => o.results), error: null };
+}
+
 interface TrackRow {
   id: string; product_id: string; target_price: number | string | null;
   enabled: boolean; created_at: string;

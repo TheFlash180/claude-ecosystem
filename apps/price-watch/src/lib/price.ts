@@ -612,6 +612,9 @@ export type AlertKind = 'target' | 'drop' | 'restock' | null;
  *  that pushes noise gets its notifications turned off. */
 const MIN_DROP_PCT = 3;
 const MIN_DROP_RAND = 20;
+/** Or this much, which only ever matters under R200. */
+const CHEAP_DROP_PCT = 10;
+const CHEAP_DROP_RAND = 5;
 
 export function alertFor(i: AlertInput): AlertKind {
   // Out of stock is not a price event, and a retailer zeroing a price on
@@ -637,6 +640,8 @@ export function alertFor(i: AlertInput): AlertKind {
   if (i.previous !== null && i.current < i.previous) {
     const c = change(i.previous, i.current);
     if (Math.abs(c.pct) >= MIN_DROP_PCT && Math.abs(c.delta) >= MIN_DROP_RAND) return 'drop';
+    // R20 is most of a pack of wipes: a big cut on a cheap thing counts too.
+    if (Math.abs(c.pct) >= CHEAP_DROP_PCT && Math.abs(c.delta) >= CHEAP_DROP_RAND) return 'drop';
   }
   return null;
 }
