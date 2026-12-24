@@ -73,24 +73,35 @@ other app at `/<repo>/<app>/`. **An app's display name comes from its
 `index.html` `<title>`** — that is how it appears on the hub tile. There is no
 registry to update; adding a folder under `apps/` is enough.
 
-**The dashboard is a hub, not just a launcher.** Above the tiles it renders a
-**Today** section (`src/components/Today.tsx`, logic in `src/lib/today.ts`):
-the next fixture, where the running workout programme has got to, the cook
-list, a tracked product at its lowest, the next Marvel release, and — only when signed in — the pregnancy countdown, which becomes
-"Fed 2h 10m ago · Left side · right next" once `babies.birth_date` is set.
-Cards with nothing to say return null and do not render, so a quiet day is a
-short screen.
+**The dashboard is a hub, not just a launcher.** Above the tiles it renders
+**Today** (`src/components/Today.tsx`, rules in `src/lib/today.ts`): the baby
+first, then only what is near. Until 24 December 2026 every app always showed
+its next thing, and five of the six cards were a match 198 days away, a film
+356 days away, a finished programme, a recipe queued two months before and a
+price that was not at its target. So a card has a window: a fixture within 7
+days or on now, a release or Glovebox renewal within 14, a recipe queued this
+week, a running programme, an app that has stopped updating. Give any new card
+one too. With nothing near it says so, and only once every source was read.
 
-**Today reads that data with the anon key and adds no RPC and no policy.** Every
-source is already public-read world data. The one exception is `babies`, which
-is auth-gated: all apps are served from the same origin, so the client picks up
-whatever session baby-logger stored, and RLS decides. Signed out — which is
-what a stranger loading the public site is — the query returns nothing and the
-card is absent. **Do not "fix" this by adding a definer RPC for the baby data:
-that would publish a household's pregnancy on a public URL.**
+**A hub left open must not show an old feed.** It used to read once, on
+opening, so coming back to it said "Fed 3h 28m ago" with a feed logged half an
+hour before. It now reads everything on coming back and the feed every minute
+(`lib/useNow.ts`), and once it has not been able to check for 3 minutes the
+card stops counting and says "Last known feed 19:12".
+
+**Today adds no RPC and no policy.** It reads three kinds of row: world data
+with the anon key; this phone's own Glovebox and Price Watch rows, through
+those apps' list RPCs with the device token they left on the shared origin
+(never creating one); and the household's (`babies`, `feed_events`, the
+workout profile) through whatever session baby-logger stored, where RLS
+decides. Signed out, which is what a stranger loading the public site is, the
+last kind returns nothing and the card is absent. **Do not "fix" this by adding
+a definer RPC for the baby data: that would publish a household's baby on a
+public URL.** The price card is a product this phone tracks, in stock, at or
+under its target.
 
 **The hub sends one push: the 07:00 morning summary**, opt-in from a line
-under the date (`MorningSummary.tsx`, `lib/morning.ts`), sent by
+at its foot (`MorningSummary.tsx`, `lib/morning.ts`), sent by
 `send-morning-digest` at 05:00 UTC. What it says lives in
 `supabase/functions/send-morning-digest/digest.ts`, a plain module that the
 function and the dashboard's vitest both import. Three rules in it matter:
@@ -114,9 +125,10 @@ It has its own VAPID keypair (`dashboard_vapid_private_key`),
 it needs the cron secret like any call (below), but holding that is no
 entitlement to one device's renewals.
 
-**Only the dashboard uses `AppShell`.** Every other app builds its own chrome
-around an app-specific palette exported from its `lib/config.ts` (`K` in
-meal-prep, `W` in workout-plan, and so on). What the apps actually share is
+**No app uses `AppShell` any more** except a new one fresh from
+`new-app.mjs`. Each builds its own chrome around an app-specific palette
+exported from its `lib/config.ts` (`K` in meal-prep, `W` in workout-plan, and
+so on). What the apps actually share is
 `getSupabase`, `deviceToken`, `ensurePushSubscription`, `fetchAllPages` and
 `sources.ts` — do not go looking for a common layout component.
 
@@ -218,8 +230,8 @@ counted shop. The rules that make it trustworthy, all deliberate:
 - Links are device-scoped through the track (`pricewatch_list_links`,
   `pricewatch_decide_link`, `pricewatch_add_link`); the table itself has no
   policy and is granted to `service_role` only. `pricewatch_products.watched`
-  is what the hub's Today card reads, so a product only matched at another
-  shop is not shown as if someone tracked it.
+  marks what someone tracks or confirmed. The hub read it until 24 December
+  2026 and now reads the phone's own tracks instead.
 
 **Baby Logger is built for 3am, and three things in it are load-bearing:**
 

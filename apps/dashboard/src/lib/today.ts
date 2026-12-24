@@ -1,12 +1,15 @@
-// What is actually happening, assembled from the apps' own data.
+// What needs someone today, assembled from the apps' own data. Every card is a
+// link into the app it came from rather than a second place to do the work.
 //
-// The hub used to be a launcher: eight tiles you had to remember to tap. Every
-// fact below already existed in the database — this turns the front door into
-// the one screen worth opening, and every card is a link into the app it came
-// from rather than a second place to do the work.
+// A card has to earn its place by being near. Until 24 December 2026 each app
+// always showed its next thing, and Today was a match 198 days away, a film
+// 356 days away and a programme that had finished six weeks before, with the
+// baby third.
 //
 // Pure: no React, no Supabase. `todayData.ts` does the fetching and hands the
 // rows in already shaped.
+import { staleMessage, staleSources, type Source } from '@ecosystem/shared';
+import { RENEWAL_DAYS, type DigestRenewal } from '../../supabase/functions/send-morning-digest/digest';
 
 /** SAST calendar day. Between midnight and 02:00 a UTC date is yesterday here,
  *  and every one of these cards is about "today". */
@@ -19,6 +22,12 @@ export function daysBetween(from: string, to: string): number {
   return Math.round(
     (Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 86400000,
   );
+}
+
+export function addDays(ymd: string, n: number): string {
+  const d = new Date(`${ymd}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
 }
 
 /** "Today" / "Tomorrow" / "Saturday" / "in 12 days". Named weekdays inside the
@@ -59,25 +68,39 @@ export function formatRand(v: number): string {
   return `R${String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')}`;
 }
 
+/** How far ahead each kind of card starts to show. Glovebox uses the morning
+ *  summary's own RENEWAL_DAYS, so the two never disagree. */
+export const SPORT_DAYS = 7;
+export const RELEASE_DAYS = 14;
+/** A recipe queued longer ago than this is a list nobody is cooking from. */
+export const COOK_DAYS = 7;
+/** How long a fixture counts as on: Sport Watch's own default. */
+export const LIVE_MS = 2 * 3600_000;
+/** Price Watch's rule: a shop not read in this long is not compared. */
+export const PRICE_FRESH_MS = 48 * 3600_000;
+/** The feed is read every minute, so past this the hub does not know. */
+export const FEED_UNSURE_MS = 3 * 60_000;
+
 export interface TodayCard {
   key: string;
-  /** App slug, so the card picks up that app's colour and icon. */
+  /** App slug, so the card picks up that app's colour. */
   slug: string;
   label: string;
   headline: string;
-  detail: string;
+  /** Set apart on the right: a day, a time or a price. */
+  when?: string;
+  detail?: string;
   href: string;
-  /** Happening today or tomorrow — worth pulling the eye. */
-  urgent?: boolean;
 }
 
 // ---- inputs ----
 
 export interface SportRow {
-  sport: string; competition: string;
+  competition: string;
   home: string; away: string | null;
-  homeFlag: string; awayFlag: string | null;
-  date: string; venue: string | null;
+  homeFlag: string | null; awayFlag: string | null;
+  date: string;
+  result: string | null;
 }
 
 export interface TrainingInput {
@@ -87,9 +110,16 @@ export interface TrainingInput {
   dayLabels: string[];
 }
 
-export interface CookRow { name: string; emoji: string | null }
+export interface CookRow { name: string; emoji: string | null; addedAt: string }
 export interface MarvelRow { title: string; releaseDate: string; mediaType: string }
-export interface PriceRow { title: string; latest: number; lowest: number; points: number }
+
+/** One shop's latest reading of a tracked product. */
+export interface PriceOffer { price: number; inStock: boolean; checkedAt: string | null; delisted: boolean }
+export interface PriceRow { title: string; target: number | null; offers: PriceOffer[] }
+
+/** One app's sync health. */
+export interface FeedRow { slug: string; app: string; sources: Source[] }
+
 export interface LastFeedRow {
   feedType: 'breast_left' | 'breast_right' | 'bottle' | 'solid';
   amountMl: number | null;
@@ -102,130 +132,153 @@ export interface BabyRow {
   /** Set once the baby is here; the card switches from countdown to feeds. */
   birthDate?: string | null;
   lastFeed?: LastFeedRow | null;
+  /** Epoch ms when this was asked for. */
+  readAt: number;
 }
 export interface TodayInput {
-  sport: SportRow[];
-  training: TrainingInput | null;
-  cook: CookRow[];
-  marvel: MarvelRow[];
-  prices: PriceRow[];
   baby: BabyRow | null;
+  sport: SportRow[];
+  renewals: DigestRenewal[];
+  prices: PriceRow[];
+  marvel: MarvelRow[];
+  cook: CookRow[];
+  training: TrainingInput | null;
+  feeds: FeedRow[];
 }
 
 // ---- cards ----
 
-const APP = {
-  sport: './sport-watch/',
-  workout: './workout-plan/',
-  meal: './meal-prep/',
-  marvel: './marvel-watch/',
-  price: './price-watch/',
-  baby: './baby-logger/',
-};
+const app = (slug: string) => ({ slug, href: `./${slug}/` });
 
-function fixtureName(e: SportRow): string {
-  const home = [e.homeFlag, e.home].filter(Boolean).join(' ');
-  if (!e.away) return home;
-  return `${home} vs ${[e.awayFlag, e.away].filter(Boolean).join(' ')}`;
+/** The space after a flag does not break, or the flag ends one line and its
+ *  team starts the next. */
+const side = (flag: string | null, name: string) => (flag ? `${flag}\u00a0${name}` : name);
+
+/** What is on now, then the next one within the week. */
+export function sportCards(events: SportRow[], today = sastDay(), now = Date.now()): TodayCard[] {
+  const card = (e: SportRow, when: string): TodayCard => ({
+    key: `sport:${e.date}:${e.home}`, ...app('sport-watch'), label: 'Sport Watch',
+    headline: e.away ? `${side(e.homeFlag, e.home)} vs ${side(e.awayFlag, e.away)}` : side(e.homeFlag, e.home),
+    when, detail: e.competition,
+  });
+  const rows = [...events].sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+  const on = rows.filter(e => {
+    const since = now - Date.parse(e.date);
+    return since >= 0 && since < LIVE_MS && !e.result;
+  });
+  const cards = on.map(e => card(e, 'On now'));
+  const next = rows.find(e => Date.parse(e.date) > now);
+  if (next) {
+    const { day, time } = sastParts(next.date);
+    if (daysBetween(today, day) <= SPORT_DAYS) cards.push(card(next, `${relativeDay(day, today)} ${time}`));
+  }
+  return cards;
 }
 
-/** The next thing on, whatever the sport. Anything already started is the
- *  caller's problem — it filters to future events. */
-export function sportCard(events: SportRow[], today = sastDay()): TodayCard | null {
-  const next = events[0];
-  if (!next) return null;
-  const { day, time } = sastParts(next.date);
-  const when = relativeDay(day, today);
+const RENEWAL: Record<DigestRenewal['kind'], [ahead: string, late: string]> = {
+  disc: ['licence disc expires', 'licence disc expired'],
+  service: ['service due', 'service was due'],
+  licence: ["driver's licence expires", "driver's licence expired"],
+};
+
+/** Due soon or already late, soonest first. */
+export function renewalCards(renewals: DigestRenewal[], today = sastDay()): TodayCard[] {
+  return renewals
+    .map(r => ({ ...r, days: daysBetween(today, r.date) }))
+    .filter(r => r.days <= RENEWAL_DAYS)
+    .sort((a, b) => a.days - b.days)
+    .map(r => ({
+      key: `renewal:${r.kind}:${r.subject}`, ...app('glovebox'), label: 'Glovebox',
+      headline: `${r.subject}: ${RENEWAL[r.kind][r.days < 0 ? 1 : 0]}`,
+      when: r.days < 0
+        ? `${-r.days} day${r.days === -1 ? '' : 's'} ago`
+        : r.days <= 1 ? relativeDay(r.date, today) : `in ${r.days} days`,
+    }));
+}
+
+/** What it costs now: the cheapest shop that has it and was read lately. */
+export function bestPrice(offers: PriceOffer[], now = Date.now()): number | null {
+  const prices = offers
+    .filter(o => o.inStock && !o.delisted && o.price > 0
+      && o.checkedAt !== null && now - Date.parse(o.checkedAt) <= PRICE_FRESH_MS)
+    .map(o => o.price);
+  return prices.length > 0 ? Math.min(...prices) : null;
+}
+
+/** Something this phone tracks can be bought at or under its target. */
+export function priceCard(rows: PriceRow[], now = Date.now()): TodayCard | null {
+  const hits = rows.flatMap(r => {
+    const price = bestPrice(r.offers, now);
+    return price !== null && r.target !== null && price <= r.target
+      ? [{ title: r.title, price, share: price / r.target }] : [];
+  }).sort((a, b) => a.share - b.share);
+  if (hits.length === 0) return null;
+  const more = hits.length - 1;
   return {
-    key: 'sport',
-    slug: 'sport-watch',
-    label: 'Next up',
-    headline: fixtureName(next),
-    detail: `${when} · ${time} SAST · ${next.competition}`,
-    href: APP.sport,
-    urgent: when === 'Today' || when === 'Tomorrow',
+    key: 'price', ...app('price-watch'), label: 'Price Watch',
+    headline: hits[0].title,
+    when: formatRand(hits[0].price),
+    detail: more > 0 ? `At your target, and ${more} more` : 'At your target',
+  };
+}
+
+export function marvelCard(titles: MarvelRow[], today = sastDay()): TodayCard | null {
+  // The query is bounded too, but a wrong bound must not reach the screen.
+  const next = titles.find(t => {
+    const days = daysBetween(today, t.releaseDate);
+    return days >= 0 && days <= RELEASE_DAYS;
+  });
+  if (!next) return null;
+  return {
+    key: 'marvel', ...app('marvel-watch'), label: 'Marvel Watch',
+    headline: next.title,
+    when: relativeDay(next.releaseDate, today),
+    detail: next.mediaType === 'show' ? 'Series' : 'Film',
+  };
+}
+
+export function cookCard(cook: CookRow[], now = Date.now()): TodayCard | null {
+  const names = cook
+    .filter(c => now - Date.parse(c.addedAt) <= COOK_DAYS * 86400_000)
+    .map(c => [c.emoji, c.name].filter(Boolean).join(' '));
+  if (names.length === 0) return null;
+  return {
+    key: 'cook', ...app('meal-prep'), label: 'Meal Prep',
+    headline: names.slice(0, 2).join(', ') + (names.length > 2 ? ` +${names.length - 2}` : ''),
+    detail: 'On the cook list',
   };
 }
 
 /** Where the running programme has got to.
  *
- *  Week is derived from the start date, never stored — the same rule the
- *  Plan tab uses (workout-plan's `programProgress` is the canonical copy).
+ *  Week is derived from the start date, never stored: the same rule the Plan
+ *  tab uses (workout-plan's `programProgress` is the canonical copy).
  *  Sessions are listed rather than picked: the programme says how many times
  *  a week, not which weekday, so naming "today's session" would be a fiction.
  */
 export function trainingCard(t: TrainingInput | null, today = sastDay()): TodayCard | null {
-  if (!t || !t.startedOn || t.weeks <= 0) return null;
+  if (!t || !t.startedOn) return null;
   const elapsed = daysBetween(t.startedOn, today);
-  if (elapsed < 0) return null; // scheduled, not started
-
-  const rawWeek = Math.floor(elapsed / 7) + 1;
-  const week = Math.min(rawWeek, t.weeks);
-  const done = rawWeek > t.weeks;
-
+  const week = Math.floor(elapsed / 7) + 1;
+  if (elapsed < 0 || week > t.weeks) return null; // not started, or finished
   return {
-    key: 'training',
-    slug: 'workout-plan',
-    label: 'Training',
-    headline: done ? `${t.title} · finished` : `${t.title} · week ${week} of ${t.weeks}`,
-    detail: done
-      ? 'Programme complete — pick the next one'
-      : t.dayLabels.length > 0 ? t.dayLabels.join(' · ') : 'This week’s sessions',
-    href: APP.workout,
+    key: 'training', ...app('workout-plan'), label: 'Workout Plan',
+    headline: t.title,
+    when: `Week ${week} of ${t.weeks}`,
+    ...(t.dayLabels.length > 0 ? { detail: t.dayLabels.join(' · ') } : {}),
   };
 }
 
-/** Only when something is queued. An empty cook list is not news. */
-export function cookCard(cook: CookRow[]): TodayCard | null {
-  if (cook.length === 0) return null;
-  const names = cook.map(c => [c.emoji, c.name].filter(Boolean).join(' '));
-  return {
-    key: 'cook',
-    slug: 'meal-prep',
-    label: 'On the cook list',
-    headline: names.slice(0, 2).join(', ') + (names.length > 2 ? ` +${names.length - 2}` : ''),
-    detail: `${cook.length} recipe${cook.length === 1 ? '' : 's'} queued · shopping list ready`,
-    href: APP.meal,
-  };
-}
-
-export function marvelCard(titles: MarvelRow[], today = sastDay()): TodayCard | null {
-  const next = titles[0];
-  if (!next) return null;
-  const when = relativeDay(next.releaseDate, today);
-  // The query already excludes past releases, but it is the caller's clock
-  // that decides that and this card's whole claim is "landing next". Rather
-  // than print the word "past" where a date belongs, show nothing.
-  if (when === 'past') return null;
-  return {
-    key: 'marvel',
-    slug: 'marvel-watch',
-    label: 'Landing next',
-    headline: next.title,
-    detail: `${when} · ${next.mediaType === 'show' ? 'series' : 'film'}`,
-    href: APP.marvel,
-    urgent: when === 'Today' || when === 'Tomorrow',
-  };
-}
-
-/** A tracked product sitting at the lowest price ever seen for it.
- *
- *  A single price point is not a low — it is the only reading there is, which
- *  would make every newly tracked product look like a bargain. */
-export function priceCard(prices: PriceRow[]): TodayCard | null {
-  const atLow = prices.filter(p => p.points > 1 && p.latest <= p.lowest);
-  if (atLow.length === 0) return null;
-  const first = atLow[0];
-  return {
-    key: 'price',
-    slug: 'price-watch',
-    label: 'At its lowest',
-    headline: first.title,
-    detail: atLow.length > 1
-      ? `${formatRand(first.latest)} · and ${atLow.length - 1} more at a low`
-      : `${formatRand(first.latest)} · lowest seen`,
-    href: APP.price,
-  };
+/** A feed that has stopped looks like a quiet week inside its own app. */
+export function feedCards(feeds: FeedRow[], now = Date.now()): TodayCard[] {
+  return feeds.flatMap(f => {
+    const stale = staleSources(f.sources, now);
+    return stale.length === 0 ? [] : [{
+      key: `feed:${f.slug}`, ...app(f.slug), label: f.app,
+      headline: staleMessage(stale),
+      detail: 'What it shows may be out of date',
+    }];
+  });
 }
 
 /** Hours and minutes: feeds are two to three hours apart, so "2h" cannot
@@ -255,24 +308,28 @@ function feedDetail(f: LastFeedRow): string {
 }
 
 /** After the birth the countdown is over and the question becomes "when did
- *  she last eat?". Signed-in only, exactly like the countdown — see
- *  todayData.ts. */
+ *  she last eat?". Signed-in only, exactly like the countdown: see
+ *  todayData.ts.
+ *
+ *  The time only counts up while it is being checked. Coming back to a hub
+ *  left open used to read "Fed 3h 28m ago" with a feed logged half an hour
+ *  before on the other phone. */
 function newbornCard(baby: BabyRow, now: number): TodayCard {
-  const label = baby.name ? baby.name : 'Baby';
-  if (!baby.lastFeed) {
+  const base = { key: 'baby', ...app('baby-logger'), label: baby.name ? baby.name : 'Baby' };
+  const f = baby.lastFeed;
+  if (now - baby.readAt > FEED_UNSURE_MS) {
+    const at = (ms: number) => {
+      const { day, time } = sastParts(new Date(ms).toISOString());
+      return day === sastDay(new Date(now)) ? time : `${time} on ${day.slice(8)}/${day.slice(5, 7)}`;
+    };
     return {
-      key: 'baby', slug: 'baby-logger', label,
-      headline: 'No feeds logged yet',
-      detail: 'Tap to log the first one',
-      href: APP.baby,
+      ...base,
+      headline: f ? `Last known feed ${at(Date.parse(f.startedAt))}` : 'Checking for feeds',
+      detail: `Not checked since ${at(baby.readAt)}`,
     };
   }
-  return {
-    key: 'baby', slug: 'baby-logger', label,
-    headline: `Fed ${elapsedText(now - Date.parse(baby.lastFeed.startedAt))}`,
-    detail: feedDetail(baby.lastFeed),
-    href: APP.baby,
-  };
+  if (!f) return { ...base, headline: 'No feeds logged yet', detail: 'Tap to log the first one' };
+  return { ...base, headline: `Fed ${elapsedText(now - Date.parse(f.startedAt))}`, detail: feedDetail(f) };
 }
 
 /** Weeks and the countdown.
@@ -292,17 +349,12 @@ export function babyCard(
     : 280 - daysUntilDue;
   const weeks = Math.floor(daysPregnant / 7);
   const into = daysPregnant % 7;
-
   return {
-    key: 'baby',
-    slug: 'baby-logger',
-    label: baby.name ? baby.name : 'Baby',
+    key: 'baby', ...app('baby-logger'), label: baby.name ? baby.name : 'Baby',
     headline: `Week ${weeks}${into > 0 ? ` + ${into}d` : ''}`,
     detail: daysUntilDue > 0
       ? `${daysUntilDue} day${daysUntilDue === 1 ? '' : 's'} to go`
       : daysUntilDue === 0 ? 'Due today' : `${-daysUntilDue} days past the due date`,
-    href: APP.baby,
-    urgent: daysUntilDue <= 14,
   };
 }
 
@@ -310,22 +362,34 @@ export function babyCard(
  *  that cannot reach the server looks exactly like a quiet day. */
 export function missingLine(failed: string[], cards: number): string | null {
   if (failed.length === 0) return null;
-  if (cards === 0 && failed.length > 2) return "Can't reach the server, so today's cards are missing. Still trying.";
+  if (failed.length > 3) {
+    return cards === 0
+      ? "Can't reach the server, so today's cards are missing. Still trying."
+      : "Can't reach the server. Still trying.";
+  }
   const last = failed[failed.length - 1];
   const list = failed.length === 1 ? last : `${failed.slice(0, -1).join(', ')} or ${last}`;
   return `Couldn't check ${list}. Still trying.`;
 }
 
-/** The whole surface, in the order it reads. Cards with nothing to say return
- *  null and simply do not appear — a quiet day should be a short screen, not a
- *  wall of "nothing yet". */
-export function buildToday(input: TodayInput, today = sastDay(), now = Date.now()): TodayCard[] {
+/** What to say when there is nothing beyond the baby: only once everything
+ *  has been read, because "could not ask" is not a quiet day. */
+export function quietLine(cards: TodayCard[]): string | null {
+  if (cards.some(c => c.key !== 'baby')) return null;
+  return cards.length > 0 ? 'Nothing else needs you today.' : 'Nothing needs you today.';
+}
+
+/** The whole surface, in the order it reads: the baby first. */
+export function buildToday(input: TodayInput, now = Date.now()): TodayCard[] {
+  const today = sastDay(new Date(now));
   return [
-    sportCard(input.sport, today),
-    trainingCard(input.training, today),
     babyCard(input.baby, today, now),
-    cookCard(input.cook),
-    priceCard(input.prices),
+    ...sportCards(input.sport, today, now),
+    ...renewalCards(input.renewals, today),
+    priceCard(input.prices, now),
     marvelCard(input.marvel, today),
+    cookCard(input.cook, now),
+    trainingCard(input.training, today),
+    ...feedCards(input.feeds, now),
   ].filter((c): c is TodayCard => c !== null);
 }

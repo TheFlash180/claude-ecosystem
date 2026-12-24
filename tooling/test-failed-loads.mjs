@@ -329,6 +329,48 @@ CASES.push(['dashboard', 'a stranger sees no baby and no complaint', async (b, s
   await p.sees('Testland');
   await p.never(["Couldn't check", 'right next'], 1500);
 }]);
+CASES.push(['dashboard', 'left open: coming back reads the feed the other phone logged', async (b, s) => {
+  const p = await phone(b, s, 'dashboard');
+  await p.open();
+  await p.sees('Fed 2h');
+  s.rows.feed_events = [{ id: 'f2', feed_type: 'breast_right', amount_ml: null, started_at: iso(0) }];
+  await p.comeBack();
+  await p.sees('Fed just now', 3000);
+  await p.sees('left next', 100);
+}]);
+CASES.push(['dashboard', 'left open, no signal: says when it last knew, and stops counting', async (b, s) => {
+  const p = await phone(b, s, 'dashboard');
+  await p.open();
+  await p.page.clock.install();
+  await p.page.reload();
+  await p.sees('Fed 2h');
+  s.mode = { dead: true };
+  await p.page.clock.fastForward('02:00:00');
+  await p.comeBack();
+  await p.sees('Last known feed', 3000);
+  await p.never(['Fed '], 500);
+  await p.sees('Still trying', 12000);
+  await p.shot('left-open');
+}]);
+CASES.push(['dashboard', 'the phone\'s own cars and targets show; a phone without them says it is quiet', async (b, s) => {
+  s.rows = {
+    ...s.rows, sport_events: [], pricewatch_prices: [price(0, 480)],
+    glovebox_list_vehicles: [{ id: 'v1', name: 'Test car', disc_expiry: ymd(9), service_due: null }],
+    glovebox_list_people: [], pricewatch_list_links: [],
+    pricewatch_list_tracks: [{ id: 't1', product_id: PID, title: 'Test nappies', target_price: 500, last_checked_at: iso(0), delisted_at: null }],
+  };
+  const p = await phone(b, s, 'dashboard');
+  await p.open();
+  await p.sees('Nothing else needs you today');
+  await p.never(['Test car', 'Test nappies'], 300);
+  await p.page.evaluate(() => { for (const a of ['glovebox', 'price-watch']) localStorage.setItem(`${a}:device-token`, 'x'.repeat(36)); });
+  await p.comeBack();
+  await p.sees('Test car: licence disc expires');
+  await p.sees('Test nappies');
+  await p.sees('R480', 100);
+  await p.never(['Nothing else'], 300);
+  await p.shot('own');
+}]);
 
 let failed = 0;
 const only = process.argv[2] ?? '';
