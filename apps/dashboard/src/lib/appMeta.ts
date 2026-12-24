@@ -6,45 +6,28 @@
  *  and can be unit-tested; App.tsx maps the key to a lucide icon. */
 export type IconKey =
   | 'baby' | 'film' | 'chef' | 'trophy' | 'dumbbell'
-  | 'wallet' | 'car' | 'tag' | 'ticket' | 'app';
+  | 'car' | 'tag' | 'app';
 
 export interface AppMeta {
   color: string;
   icon: IconKey;
-  note: string;
 }
 
 const META: Record<string, AppMeta> = {
-  'baby-logger':  { color: '#E07A7A', icon: 'baby',     note: 'feeds, sleep & nappies' },
-  'marvel-watch': { color: '#E23636', icon: 'film',     note: 'what lands when' },
-  'meal-prep':    { color: '#C4572E', icon: 'chef',     note: 'plan & shopping list' },
-  'sport-watch':  { color: '#3AA864', icon: 'trophy',   note: 'fixtures & reminders' },
-  'workout-plan': { color: '#C6F135', icon: 'dumbbell', note: 'training & progress' },
-  'glovebox':     { color: '#5B8DEF', icon: 'car',      note: 'licence, disc & services' },
-  'price-watch':  { color: '#A78BFA', icon: 'tag',      note: 'price drops & history' },
+  'baby-logger':  { color: '#E07A7A', icon: 'baby' },
+  'marvel-watch': { color: '#E23636', icon: 'film' },
+  'meal-prep':    { color: '#C4572E', icon: 'chef' },
+  'sport-watch':  { color: '#3AA864', icon: 'trophy' },
+  'workout-plan': { color: '#C6F135', icon: 'dumbbell' },
+  'glovebox':     { color: '#5B8DEF', icon: 'car' },
+  'price-watch':  { color: '#A78BFA', icon: 'tag' },
 };
-
-export interface PlannedApp {
-  slug: string;
-  name: string;
-}
-
-/** Apps on the roadmap, shown as non-interactive tiles so the plan is visible
- *  without pretending the app exists. Adding one is a single entry here plus
- *  its META row — the tile picks up colour and icon like any other, and the
- *  test below fails if the META row is forgotten. */
-export const COMING_SOON: PlannedApp[] = [
-  // Nothing planned right now. Glovebox and Price Watch have both
-  // shipped — build-all picks each up from its index.html <title>, so listing
-  // one here as well would render its tile twice.
-];
 
 /** Unknown slugs still get a usable tile: a newly deployed app should look
  *  deliberate rather than broken while its entry is being added. */
 export const FALLBACK_META: AppMeta = {
   color: '#8B93A5',
   icon: 'app',
-  note: 'open app',
 };
 
 export function metaFor(slug: string): AppMeta {

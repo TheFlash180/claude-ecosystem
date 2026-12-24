@@ -5,9 +5,7 @@ import {
   disableMorning, enableMorning, morningStatus, type MorningState,
 } from '../lib/morning';
 
-/** One line under the date: the switch for the 07:00 summary. Lives outside
- *  Today on purpose — Today disappears on a quiet day, and the switch must
- *  not disappear with it. */
+/** One line at the foot of the hub: the switch for the 07:00 summary. */
 export function MorningSummary() {
   const [state, setState] = useState<MorningState | null>(null);
   const [busy, setBusy] = useState(false);
@@ -34,17 +32,17 @@ export function MorningSummary() {
 
   if (state === 'unsupported') {
     return (
-      <p className="morning morning--note">
-        <BellOff size={13} aria-hidden="true" />
-        Add the hub to your home screen to get a 07:00 summary.
+      <p className="morning">
+        <BellOff size={14} aria-hidden="true" />
+        <span>Add the hub to your home screen to get a 07:00 summary.</span>
       </p>
     );
   }
   if (state === 'denied') {
     return (
-      <p className="morning morning--note">
-        <BellOff size={13} aria-hidden="true" />
-        Notifications are blocked for this site — allow them in the browser to get the 07:00 summary.
+      <p className="morning">
+        <BellOff size={14} aria-hidden="true" />
+        <span>Notifications are blocked for this site. Allow them in the browser to get the 07:00 summary.</span>
       </p>
     );
   }
@@ -52,7 +50,7 @@ export function MorningSummary() {
   const on = state === 'on';
   return (
     <p className="morning">
-      <Bell size={13} aria-hidden="true" />
+      <Bell size={14} aria-hidden="true" />
       {/* Short enough for one line on a phone; the quiet-day rule is in the
           tooltip rather than wrapping the bell onto a line of its own. */}
       <span title="Sent only on days with something on — a quiet day sends nothing.">
@@ -67,18 +65,15 @@ export function MorningSummary() {
 
 export const MORNING_CSS = `
 .morning {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px;
-  margin: -12px 0 20px; font-size: 0.78rem; color: var(--text-dim);
+  display: flex; align-items: center; gap: 8px;
+  margin: 22px 0 0; font-size: 0.82rem; line-height: 1.4; color: var(--text-dim);
 }
 .morning svg { flex: none; }
-.morning--note { font-size: 0.74rem; }
 .morning-btn {
-  font: inherit; font-weight: 600; font-size: 0.74rem; color: var(--text);
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: 999px; padding: 3px 11px; cursor: pointer;
-  transition: border-color 160ms ease;
+  margin-left: auto; min-height: 44px; padding: 0 2px 0 14px;
+  font: inherit; font-weight: 600; color: var(--text);
+  background: none; border: 0; cursor: pointer; white-space: nowrap;
 }
-.morning-btn:hover, .morning-btn:focus-visible { border-color: var(--text-dim); }
-.morning-btn:focus-visible { outline: 2px solid var(--text-dim); outline-offset: 2px; }
+.morning-btn:focus-visible { outline: 2px solid var(--text-dim); outline-offset: 2px; border-radius: 6px; }
 .morning-btn:disabled { opacity: 0.6; cursor: default; }
 `;

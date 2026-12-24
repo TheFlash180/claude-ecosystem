@@ -7,8 +7,8 @@ Monorepo for the personal automation ecosystem. Every app in `apps/` builds as a
 ```
 apps/            One folder per app (dashboard, sport-watch, baby-logger, ...)
 packages/shared  Supabase client, device token + push helpers, theme.css,
-                 and AppShell (which only the dashboard still uses — every
-                 other app builds its own chrome)
+                 and AppShell (the scaffold's starting point; every app
+                 builds its own chrome)
 tooling/         build-all.mjs (CI build) and new-app.mjs (scaffold)
 .github/         Deploy workflow + Supabase keep-alive cron
 ```
