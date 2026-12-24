@@ -3,53 +3,20 @@
 // something that happened, never a forecast. The replay over real 2026
 // histories in the tests is what the thresholds rest on.
 import { formatRand, shortDate, sortPoints } from './price';
+import {
+  daily, DAY, DROP, drops, habit, lasting, median, MIN_DAYS, shortLived, withToday,
+} from '../../supabase/functions/notify-pricewatch/habit';
 import type { PricePoint } from './config';
 
-const DAY = 86400000;
+export { daily, drops, habit };
+
 /** The days a price is compared with. */
 export const WINDOW = 60;
-/** Fewer days than this in the record, and nothing is concluded. */
-export const MIN_DAYS = 14;
 /** Prices within this of each other are the same price: R2 248 is not a
  *  cheaper day than R2 249. */
 const SAME = 0.02;
 /** A difference worth waiting for, or worth buying for. */
 const WORTH = 0.05;
-/** A drop, for the habit: this far under what it had usually cost. */
-const DROP = 0.1;
-/** Fewer drops than this is chance, not a habit. */
-const MIN_DROPS = 3;
-
-interface Day { at: number; price: number; inStock: boolean }
-
-/** The price in force at this time of day on each of the last `days` days,
- *  oldest first, today left out. The record is sparse, so this turns "a row
- *  per change" into days that can be counted. */
-export function daily(points: PricePoint[], now: Date, days = Infinity): Day[] {
-  const s = sortPoints(points);
-  if (s.length === 0) return [];
-  const first = Date.parse(s[0].at);
-  const n = Math.min(days, Math.floor((now.getTime() - first) / DAY));
-  const out: Day[] = [];
-  let i = 0;
-  for (let k = n; k >= 1; k--) {
-    const at = now.getTime() - k * DAY;
-    while (i + 1 < s.length && Date.parse(s[i + 1].at) <= at) i++;
-    out.push({ at, price: s[i].price, inStock: s[i].inStock });
-  }
-  return out;
-}
-
-/** The same, with today on the end. */
-function withToday(points: PricePoint[], now: Date): Day[] {
-  const last = sortPoints(points).at(-1);
-  return last ? [...daily(points, now), { at: now.getTime(), price: last.price, inStock: last.inStock }] : [];
-}
-
-const median = (xs: number[]): number => {
-  const s = [...xs].sort((a, b) => a - b);
-  return s[Math.floor((s.length - 1) / 2)];
-};
 
 export type Call = 'buy' | 'fair' | 'wait' | 'out' | 'learning';
 export interface Advice { call: Call; label: string; reason: string }
@@ -138,45 +105,6 @@ function outSince(points: PricePoint[]): number {
   return Date.parse(s[i].at);
 }
 
-export interface Drop { price: number; days: number; at: number; over: boolean }
-
-/** Each time the price fell well under what it had usually cost over the 30
- *  days before, and how long that lasted. */
-export function drops(points: PricePoint[], now: Date = new Date()): Drop[] {
-  // Today counts too, so a drop running now is a drop.
-  const all = withToday(points, now);
-  const out: Drop[] = [];
-  let open: Drop | null = null;
-  let usual = 0;
-  for (let i = 0; i < all.length; i++) {
-    const before = all.slice(Math.max(0, i - 30), i).filter(d => d.inStock).map(d => d.price);
-    // Judged against the usual price from before it began: a long sale would
-    // otherwise become its own "usual" and end itself.
-    if (!open) usual = before.length >= MIN_DAYS ? median(before) : 0;
-    const d = all[i];
-    // Out of stock says nothing about the price: a drop carries on past it.
-    if (!d.inStock) continue;
-    if ( usual > 0 && d.price <= usual * (1 - DROP)) {
-      if (!open) { open = { price: d.price, days: 0, at: d.at, over: false }; out.push(open); }
-      open.days++;
-      open.price = Math.min(open.price, d.price);
-    } else if (open) { open.over = true; open = null; }
-  }
-  return out;
-}
-
-export interface Habit { times: number; price: number; days: number; lastAt: number }
-
-/** Its usual sale, once there have been enough of them to call it one. */
-export function habit(points: PricePoint[], now: Date = new Date()): Habit | null {
-  const over = drops(points, now).filter(d => d.over);
-  if (over.length < MIN_DROPS) return null;
-  return {
-    times: over.length, price: median(over.map(d => d.price)),
-    days: median(over.map(d => d.days)), lastAt: over.at(-1)!.at,
-  };
-}
-
 export interface Reach { days: number; of: number; lastAt: number | null }
 
 /** On how many of the days it could be bought was it at `price` or less?
@@ -213,16 +141,15 @@ export function drift(points: PricePoint[], now: Date = new Date()): { up: boole
   };
 }
 
-const lasting = (days: number) => (days <= 1 ? 'just a day' : `${days} days`);
 
 /** Everything worth saying about a product's price, the most useful first.
  *  `own` is the shop's own record: its "was" price is judged on that. */
 export function facts(points: PricePoint[], own: PricePoint[], shop: string, now: Date = new Date()): string[] {
   const h = habit(points, now);
-  const running = drops(points, now).at(-1)?.over === false;
+  const short = shortLived(points, now);
   const move = drift(points, now);
   return [
-    h && running && h.days <= 3 && `Its price drops usually last ${lasting(h.days)}, so this one may not stay.`,
+    short && `Its price drops usually last ${short}, so this one may not stay.`,
     h && `${h.times} price drops so far, usually to about ${formatRand(h.price)} and for ${lasting(h.days)}. Last on ${shortDate(new Date(h.lastAt).toISOString())}.`,
     move?.up && move.text,
     wasNever(own, shop, now),

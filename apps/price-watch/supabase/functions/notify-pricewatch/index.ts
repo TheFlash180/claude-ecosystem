@@ -14,6 +14,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import webpush from "npm:web-push@3.6.7";
 import { type Alert, type AlertKind, judge, type Offer, type Point, POINTS_PER_PRODUCT } from "./alert.ts";
+import { shortLived } from "./habit.ts";
 
 const VAPID_PUBLIC = "BF_60p2HomjlU_xRcc8PvJv2_OetD7RRwNGUotulZ3iHQDKOTSIerxPr1viFH50s715Jco3mb6v-VXrzqNJntIw";
 
@@ -61,9 +62,12 @@ const SHOP_LABEL: Record<string, string> = {
 };
 /** A shop not read in this long is left out of the comparison. */
 const FRESH_HOURS = 48;
+/** Changes read per product. The rules in alert.ts look at the newest
+ *  POINTS_PER_PRODUCT; how long its drops last needs a longer record. */
+const HISTORY_POINTS = 150;
 /** Products per price read, so one read stays under the API's 1000 rows,
  *  past which it is cut without an error. */
-const PRODUCTS_PER_READ = Math.floor(1000 / POINTS_PER_PRODUCT);
+const PRODUCTS_PER_READ = Math.floor(1000 / HISTORY_POINTS);
 
 function message(kind: Exclude<AlertKind, null>, title: string, cur: number, prev: number | null, shop = "", lowestInDays: number | null = null) {
   const at = shop ? ` at ${shop}` : "";
@@ -150,7 +154,7 @@ Deno.serve(async (req) => {
     Promise.all(chunks.map(ids => sb.from("pricewatch_products")
       .select("id, title, retailer, last_checked_at, delisted_at").in("id", ids))),
     Promise.all(chunks.map(ids =>
-      sb.rpc("pricewatch_recent_prices", { p_ids: ids, p_n: POINTS_PER_PRODUCT }))),
+      sb.rpc("pricewatch_recent_prices", { p_ids: ids, p_n: HISTORY_POINTS }))),
   ]);
   const readErr = [...prodReads, ...priceReads].find(r => r.error)?.error;
   if (readErr) return new Response(JSON.stringify({ error: readErr.message }), { status: 500 });
@@ -182,7 +186,7 @@ Deno.serve(async (req) => {
     subsByDevice.set(s.device_token_hash, list);
   }
 
-  interface Pending { track: any; alert: Alert; shop: string; title: string }
+  interface Pending { track: any; alert: Alert; shop: string; title: string; lasts: string | null }
   const perDevice = new Map<string, Pending[]>();
   const now = Date.now();
 
@@ -196,7 +200,7 @@ Deno.serve(async (req) => {
         since: Math.max(Date.parse(t.created_at), Date.parse(l.decided_at ?? t.created_at)),
         linked: true,
       })),
-    ].map(o => ({ ...o, points: recent.get(o.productId) ?? [] })).filter(o => {
+    ].map(o => ({ ...o, points: (recent.get(o.productId) ?? []).slice(0, POINTS_PER_PRODUCT) })).filter(o => {
       const p = products.get(o.productId);
       return p && !p.delisted_at && p.last_checked_at &&
         now - Date.parse(p.last_checked_at) <= FRESH_HOURS * 3600_000 &&
@@ -213,6 +217,10 @@ Deno.serve(async (req) => {
       track: t, alert,
       shop: SHOP_LABEL[products.get(alert.productId)?.retailer] ?? "",
       title: products.get(t.product_id)?.title ?? "Tracked product",
+      // Judged on the shop the price is at, by the rule the card uses.
+      lasts: shortLived((recent.get(alert.productId) ?? []).map(p => ({
+        at: p.captured_at, price: Number(p.price), inStock: p.in_stock,
+      })), new Date(now)),
     });
     perDevice.set(t.device_token_hash, list);
   }
@@ -242,6 +250,7 @@ Deno.serve(async (req) => {
       }
 
       const msg = message(a.alert.kind, a.title, a.alert.price, a.alert.prev, a.shop, a.alert.lowestInDays);
+      if (a.lasts) msg.body += `. This usually lasts ${a.lasts}.`;
 
       let delivered = false;
       for (const sub of subs) {
