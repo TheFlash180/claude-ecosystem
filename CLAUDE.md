@@ -258,6 +258,10 @@ counted shop. The rules that make it trustworthy, all deliberate:
   gets no verdict; and a shop's "was" price is called out only after 30 days
   without ever seeing it. No weekday pattern held up, so none is shown.
   The chart, the shops and Stop tracking are in `DetailSheet`, a tap away.
+- **An alert says "This usually lasts just a day"** while a drop is running on
+  something whose drops have been that short (three or more, 3 days at most).
+  `notify-pricewatch/habit.ts` decides, and the card imports the same file, so
+  the two cannot disagree. It changes the wording only, never what is sent.
 - Links are device-scoped through the track (`pricewatch_list_links`,
   `pricewatch_decide_link`, `pricewatch_add_link`); the table itself has no
   policy and is granted to `service_role` only. `pricewatch_products.watched`

@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   advise, daily, drift, drops, facts, habit, reached, targetChoices, targetNote, usualPrice, wasNever, type Advice,
 } from '../insight';
+import { shortLived } from '../../../supabase/functions/notify-pricewatch/habit';
+import { judge, POINTS_PER_PRODUCT } from '../../../supabase/functions/notify-pricewatch/alert';
 import { adviceFor, byAdvice, checkedLabel, headline } from '../compare';
 import { stats } from '../price';
 import type { PricePoint, TrackedProduct } from '../config';
@@ -90,6 +92,33 @@ describe('habits', () => {
     const on = new Date('2026-12-14T10:00:00Z');
     const then = LEGO.filter(p => Date.parse(p.at) <= on.getTime());
     expect(facts(then, then, 'Takealot', on)[0]).toBe('Its price drops usually last just a day, so this one may not stay.');
+  });
+  it('the alerts that say so are the short drops, and only those', () => {
+    // Every morning's run, 30 minutes after the sync, as the notifier sees it.
+    const said: string[] = []; const plainAlerts: string[] = [];
+    for (const [name, p] of Object.entries(ALL)) {
+      for (let d = Date.parse('2026-08-02T04:35:00Z'); d <= NOW.getTime(); d += DAY) {
+        const known = p.filter(x => Date.parse(x.at) <= d);
+        // It alerts on the morning of a change, not on the days after.
+        if (!known.length || d - Date.parse(known.at(-1)!.at) > DAY) continue;
+        const rows = known.map((x, id) => ({ id, captured_at: x.at, price: x.price, in_stock: x.inStock }))
+          .reverse().slice(0, POINTS_PER_PRODUCT);
+        const a = judge([{ productId: 'p', since: 0, linked: false, points: rows }], name === 'LEGO' ? 650 : null);
+        if (!a) continue;
+        const lasts = shortLived(known, new Date(d));
+        const line = `${name} ${new Date(d).toISOString().slice(5, 10)} ${a.price}`;
+        (lasts ? said : plainAlerts).push(lasts ? `${line} ${lasts}` : line);
+      }
+    }
+    expect(said).toEqual([
+      'LEGO 11-24 499 just a day', 'LEGO 12-01 649 just a day', 'LEGO 12-08 609 just a day', 'LEGO 12-14 639 just a day',
+    ]);
+    expect(plainAlerts.length).toBeGreaterThan(5);
+  });
+  it('says nothing once the drop is over, or with no habit', () => {
+    expect(shortLived(LEGO, NOW)).toBeNull();
+    expect(shortLived(HUMIDIFIER, NOW)).toBeNull();
+    expect(shortLived([], NOW)).toBeNull();
   });
   it('going in and out of stock is not a run of drops', () => {
     expect(drops(WATCH, NOW)).toHaveLength(1);
