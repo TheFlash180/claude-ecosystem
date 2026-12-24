@@ -2,15 +2,15 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'r
 import { AlertTriangle, Bell, BellOff, Plus, Tag } from 'lucide-react';
 import { LoadNotice, useLoad } from '@ecosystem/shared';
 import { P, type SourceHealth, type TrackedProduct } from './lib/config';
-import { assess, formatRand, stats } from './lib/price';
-import { seriesFor } from './lib/compare';
+import { formatRand } from './lib/price';
+import { byAdvice, checkedLabel, headline } from './lib/compare';
 import {
   addShopLink, decideLink, fetchSources, fetchTracked, registerPush, setTarget, trackProduct, untrack,
   type SearchHit,
 } from './lib/store';
 import { standing } from './lib/units';
 import { AddSheet } from './components/AddSheet';
-import { HistorySheet } from './components/HistorySheet';
+import { DetailSheet } from './components/DetailSheet';
 import { ProductCard } from './components/ProductCard';
 
 /** A source that has not reported in this long is treated as broken. Silence
@@ -80,36 +80,11 @@ export default function App() {
     [items],
   );
 
-  // Anything under target or at its lowest deserves to be seen first — that is
-  // the moment the app exists to catch.
-  const ordered = useMemo(() => {
-    const rank = (i: TrackedProduct) => {
-      const cur = stats(seriesFor(i)).current;
-      if (i.track.targetPrice !== null && cur !== null && cur <= i.track.targetPrice) return 0;
-      const v = assess(seriesFor(i)).verdict;
-      if (v === 'lowest') return 1;
-      if (v === 'good') return 2;
-      return 3;
-    };
-    return [...items].sort((a, b) => rank(a) - rank(b));
-  }, [items]);
+  // The moment to buy is the moment the app exists to catch, so it is first.
+  const ordered = useMemo(() => byAdvice(items), [items]);
+  const checked = checkedLabel(items);
 
   const standings = useMemo(() => standing(items), [items]);
-
-  const savings = useMemo(() => {
-    // What the tracked basket costs now versus what it typically costs. Only
-    // products with enough history to have a real "typical" are counted.
-    let total = 0;
-    for (const i of items) {
-      const series = seriesFor(i);
-      const st = stats(series);
-      if (assess(series).verdict === 'unknown') continue;
-      if (st.current !== null && st.typical !== null && st.typical > st.current) {
-        total += st.typical - st.current;
-      }
-    }
-    return total;
-  }, [items]);
 
   const onAdd = async (hit: SearchHit) => {
     setAdding(false);
@@ -198,9 +173,7 @@ export default function App() {
               : items.length === 0
               ? 'Nothing tracked yet'
               : `${items.length} product${items.length === 1 ? '' : 's'}`}
-            {savings > 0 && (
-              <> · <span style={{ color: P.green }}>{formatRand(savings)} below usual</span></>
-            )}
+            {items.length > 0 && checked && ` · checked ${checked}`}
           </p>
         </div>
 
@@ -258,25 +231,31 @@ export default function App() {
             </h2>
             <p style={{ margin: 0, fontSize: 13, color: P.sub, lineHeight: 1.5 }}>
               Add something from Takealot, Baby City, Checkers or PnP and Price Watch records what it really costs,
-              day by day — so when a sale turns up you can tell whether it is one.
+              day by day. Then it tells you when to buy, when to wait, and which “sales” are not.
             </p>
           </div>
         ) : (
           <div style={{ display: 'grid', gap: 10 }}>
-            {ordered.map(item => (
+            <h2 style={{
+              margin: '4px 2px 4px', fontFamily: P.display, fontSize: 24, fontWeight: 700,
+              letterSpacing: '-0.03em', lineHeight: 1.2,
+              color: ordered[0]?.advice.call === 'buy' ? P.green : P.text,
+            }}>
+              {headline(ordered.map(o => o.advice.call))}
+            </h2>
+            {ordered.map(({ item, advice }) => (
               <ProductCard
                 key={item.track.id}
                 item={item}
+                advice={advice}
                 standing={standings.get(item.track.id)}
                 onSetTarget={(id, t) => void onSetTarget(id, t)}
-                onRemove={id => void onRemove(id)}
-                onOpenHistory={openHistory}
+                onOpen={openHistory}
                 onDecide={(id, c) => void onDecide(id, c)}
-                onAddLink={onAddLink}
               />
             ))}
             <p style={{ margin: '4px 4px 0', fontSize: 11.5, color: P.muted, lineHeight: 1.5 }}>
-              Check Amazon opens a search there. Price Watch cannot read Amazon's prices, so look for the exact
+              Amazon opens a search there. Price Watch cannot read Amazon's prices, so look for the exact
               product, sold by Amazon itself, before you compare.
             </p>
           </div>
@@ -298,7 +277,14 @@ export default function App() {
         <Plus size={24} />
       </button>
 
-      {historyItem && <HistorySheet item={historyItem} onClose={closeHistory} />}
+      {historyItem && (
+        <DetailSheet
+          item={historyItem}
+          onClose={closeHistory}
+          onAddLink={onAddLink}
+          onRemove={id => { closeHistory(); void onRemove(id); }}
+        />
+      )}
 
       <AddSheet
         open={adding}

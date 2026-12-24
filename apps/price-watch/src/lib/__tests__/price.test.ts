@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import {
-  assess, change, formatRand, justUnder, lastChange, lowestMarker,
-  parseTakealotId, priceOn, shortDate, sparkline, stats, targetContext,
-  targetSuggestions, historyEntries, historyChart, scrubAt, dayLabel, heldLabel,
+  change, formatRand, lowestMarker,
+  parseTakealotId, priceOn, shortDate, sparkline, stats,
+  historyEntries, historyChart, scrubAt, dayLabel, heldLabel,
 } from '../price';
 import type { PricePoint } from '../config';
 
@@ -83,24 +83,9 @@ describe('priceOn', () => {
 });
 
 describe('stats', () => {
-  it('weights typical by how long each price was in force', () => {
-    // R500 for one day, R1000 for the rest — "typical" is 1000, even though a
-    // plain median of [500, 1000] would sit between them.
-    const s = stats([pt(90, 1000), pt(2, 500), pt(1, 1000)], NOW);
-    expect(s.typical).toBe(1000);
-    expect(s.lowest).toBe(500);
-    expect(s.highest).toBe(1000);
-  });
-
-  it('reports how long the current price has held', () => {
-    const s = stats([pt(60, 1000), pt(10, 900)], NOW);
-    expect(Math.round(s.daysAtCurrent)).toBe(10);
-  });
-
   it('handles a single observation without dividing by zero', () => {
     const s = stats([pt(3, 750)], NOW);
     expect(s.current).toBe(750);
-    expect(s.typical).toBe(750);
     expect(s.observations).toBe(1);
   });
 
@@ -125,108 +110,6 @@ describe('stats: when the low was set', () => {
 
   it('has no date when there is no data', () => {
     expect(stats([], NOW).lowestAt).toBeNull();
-  });
-});
-
-describe('justUnder', () => {
-  it('steps a whole rand below a whole-rand price', () => {
-    expect(justUnder(2099)).toBe(2098);
-  });
-
-  it('lands strictly below a price carrying cents', () => {
-    expect(justUnder(269.99)).toBe(269);
-    expect(269).toBeLessThan(269.99);
-  });
-
-  it('never suggests a target of zero or less', () => {
-    expect(justUnder(1)).toBe(1);
-    expect(justUnder(0.5)).toBe(1);
-  });
-});
-
-describe('targetSuggestions', () => {
-  it('offers 10, 20 and 30% off today, and beating the record once there is one', () => {
-    const s = stats([pt(60, 2249), pt(20, 2099)], NOW);
-    expect(targetSuggestions(s)).toEqual([
-      { group: 'today', label: '10% off', value: 1889 },
-      { group: 'today', label: '20% off', value: 1679 },
-      { group: 'today', label: '30% off', value: 1469 },
-      { group: 'low', label: 'Under the low', value: 2098 },
-      // 5% under the 2099 low is 1994.05 → 1994.
-      { group: 'low', label: '5% under', value: 1994 },
-    ]);
-  });
-
-  it('offers off-today targets on a price that has never moved', () => {
-    // The case that had no chips at all: one recorded price, held for weeks.
-    // There is no low to beat, but 30% off today needs no history.
-    const s = stats([pt(21, 3799)], NOW);
-    expect(targetSuggestions(s)).toEqual([
-      { group: 'today', label: '10% off', value: 3419 },
-      { group: 'today', label: '20% off', value: 3039 },
-      { group: 'today', label: '30% off', value: 2659 },
-    ]);
-  });
-
-  it('offers nothing with no price at all', () => {
-    expect(targetSuggestions(stats([], NOW))).toEqual([]);
-  });
-
-  it('collapses suggestions that round to the same rand', () => {
-    // On a cheap item 5% under and 10% off are pennies apart; two identical
-    // chips are just confusing.
-    const s = stats([pt(60, 12), pt(20, 10)], NOW);
-    const values = targetSuggestions(s).map(x => x.value);
-    expect(new Set(values).size).toBe(values.length);
-  });
-
-  it('never suggests a target at or above the price it is taken from', () => {
-    // Today's price and the low are the same here, so every chip, from
-    // either row, must be strictly under it.
-    for (const price of [1, 2, 3, 7, 19, 99, 2099]) {
-      const s = stats([pt(60, price + 5), pt(20, price)], NOW);
-      for (const sg of targetSuggestions(s)) {
-        expect(sg.value).toBeLessThan(price);
-        expect(sg.value).toBeGreaterThan(0);
-      }
-    }
-  });
-});
-
-describe('targetContext', () => {
-  const s = stats([pt(60, 2249), pt(20, 2099)], NOW);
-
-  it('says how far below today and under the record a target is', () => {
-    expect(targetContext(1500, s)).toBe('29% below today\'s R2\u00a0099, R599 under the lowest seen.');
-  });
-
-  it('calls out a target the product has already beaten', () => {
-    // The useful warning: you are waiting for a price it has already hit.
-    const up = stats([pt(60, 2099), pt(20, 2400)], NOW);
-    expect(targetContext(2200, up)).toBe(
-      '8% below today\'s R2\u00a0400. It has already been this cheap: R2\u00a0099 on 2 Jun.',
-    );
-  });
-
-  it('recognises a target sitting exactly on the record', () => {
-    const up = stats([pt(60, 2099), pt(20, 2400)], NOW);
-    expect(targetContext(2099, up)).toBe('13% below today\'s R2\u00a0400, exactly the lowest seen.');
-  });
-
-  it('says plainly when today is already under the target', () => {
-    // An alert fires on a drop to or under the target, not on a price that is
-    // already there, so this is worth saying rather than leaving people
-    // waiting for an alert that is not coming.
-    expect(targetContext(2500, s)).toContain('only a further drop will alert');
-  });
-
-  it('compares against today when one price is all there is', () => {
-    expect(targetContext(3000, stats([pt(21, 3799)], NOW)))
-      .toBe('21% below today\'s R3\u00a0799, lower than any price since tracking began.');
-  });
-
-  it('says nothing when there is no target', () => {
-    expect(targetContext(null, s)).toBeNull();
   });
 });
 
@@ -353,76 +236,6 @@ describe('shortDate', () => {
   it('is a South African calendar day', () => {
     // 00:30 UTC is already the next day in Johannesburg.
     expect(shortDate('2026-09-14T22:30:00Z')).toBe('15 Sep');
-  });
-});
-
-describe('assess', () => {
-  it('refuses to judge a price it has barely seen', () => {
-    const a = assess([pt(3, 500), pt(1, 450)], NOW);
-    expect(a.verdict).toBe('unknown');
-    expect(a.label).toBe('Learning');
-  });
-
-  it('counts a price that has held since it was added as history', () => {
-    // One row, 16 days old: the price has not changed, so nothing new was
-    // written. That is 16 days of an unchanged price, not 0 days of history.
-    const a = assess([pt(16, 4999)], NOW);
-    expect(a.label).toBe('Unchanged');
-    expect(a.detail).toBe(`Has stayed at ${formatRand(4999)} for 16 days.`);
-  });
-
-  it('says how long is left when a held price is still young', () => {
-    const a = assess([pt(10, 4999)], NOW);
-    expect(a.label).toBe('Learning');
-    expect(a.detail).toContain('about 4 more days');
-  });
-
-  it('calls the cheapest price yet the lowest', () => {
-    const a = assess([pt(120, 1200), pt(60, 1100), pt(1, 900)], NOW);
-    expect(a.verdict).toBe('lowest');
-  });
-
-  it('calls a price near the top pricey', () => {
-    const a = assess([pt(120, 700), pt(60, 800), pt(1, 1000)], NOW);
-    expect(a.verdict).toBe('high');
-  });
-
-  it('does not call a never-moving price the lowest ever', () => {
-    // Flat history: "lowest yet" would be technically true and totally
-    // misleading, since it is also the highest ever.
-    const a = assess([pt(120, 999), pt(60, 999), pt(1, 999)], NOW);
-    expect(a.verdict).toBe('typical');
-    expect(a.label).toBe('Unchanged');
-  });
-
-  it('flags a permanent "saving" as a fake discount', () => {
-    // Takealot claims R981 was-price throughout, but R654 is what it has
-    // always actually cost.
-    const withClaim = (days: number, price: number) =>
-      pt(days, price, { listingPrice: 981 });
-    const a = assess([withClaim(120, 654), withClaim(60, 654), withClaim(1, 654)], NOW);
-    expect(a.fakeDiscount).toBe(true);
-  });
-
-  it('does not flag a genuine drop as fake', () => {
-    const a = assess([
-      pt(120, 981, { listingPrice: 981 }),
-      pt(60, 981, { listingPrice: 981 }),
-      pt(1, 654, { listingPrice: 981 }),
-    ], NOW);
-    expect(a.fakeDiscount).toBe(false);
-    expect(a.verdict).toBe('lowest');
-  });
-});
-
-describe('lastChange', () => {
-  it('finds the most recent movement, skipping repeats', () => {
-    const c = lastChange([pt(90, 1000), pt(30, 800), pt(10, 800), pt(1, 800)]);
-    expect(c).toMatchObject({ from: 1000, to: 800, direction: 'down' });
-  });
-
-  it('returns null when the price has never moved', () => {
-    expect(lastChange([pt(90, 500), pt(10, 500)])).toBeNull();
   });
 });
 

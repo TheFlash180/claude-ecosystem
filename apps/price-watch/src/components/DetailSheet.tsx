@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
-import { ArrowDownToLine, PackageCheck, PackageX, TrendingDown, TrendingUp, X } from 'lucide-react';
+import { ArrowDownToLine, Link2, PackageCheck, PackageX, Trash2, TrendingDown, TrendingUp, X } from 'lucide-react';
 import { P, shopName, type TrackedProduct } from '../lib/config';
-import { seriesFor } from '../lib/compare';
+import { adviceFor, currentBest, seriesFor } from '../lib/compare';
+import { facts, usualPrice, WINDOW } from '../lib/insight';
+import { btn, CALL_COLOR } from './ProductCard';
 import {
   dayLabel, formatRand, heldLabel, historyChart, historyEntries, scrubAt, stats,
 } from '../lib/price';
@@ -9,6 +11,9 @@ import {
 interface Props {
   item: TrackedProduct;
   onClose: () => void;
+  /** A product link pasted from another shop. */
+  onAddLink: (trackId: string, url: string) => Promise<boolean>;
+  onRemove: (trackId: string) => void;
 }
 
 // The chart's own coordinate space. The SVG scales to the sheet's width with
@@ -18,11 +23,13 @@ const H = 170;
 const PAD = { top: 10, right: 8, bottom: 22, left: 8 };
 const PW = W - PAD.left - PAD.right;
 const PH = H - PAD.top - PAD.bottom;
+/** Changes listed before "Show all". */
+const FEW = 6;
 
-/** Everything Price Watch knows about one product's price, behind a tap on the
- *  card's chart: the whole history drawn large, a finger to read any day off
+/** Everything Price Watch knows about one product, behind a tap on its card:
+ *  what its price tends to do, its shops, the whole history drawn large, a finger to read any day off
  *  it, and every change as a line you can read. */
-export function HistorySheet({ item, onClose }: Props) {
+export function DetailSheet({ item, onClose, onAddLink, onRemove }: Props) {
   const { product, track } = item;
   // The best price across the product's shops, each point carrying its shop:
   // the same series the card's verdicts are judged on.
@@ -34,6 +41,13 @@ export function HistorySheet({ item, onClose }: Props) {
   const st = useMemo(() => stats(history, now), [history, now]);
   const chart = useMemo(() => historyChart(history, now, track.targetPrice), [history, now, track.targetPrice]);
   const entries = useMemo(() => historyEntries(history, now), [history, now]);
+  const advice = useMemo(() => adviceFor(item, now), [item, now]);
+  const best = currentBest(item.offers, now);
+  const said = best ? facts(history, best.offer.history, shopName(best.offer.product.retailer), now) : [];
+  const [all, setAll] = useState(false);
+  const [linking, setLinking] = useState(false);
+  const [link, setLink] = useState('');
+  const [sure, setSure] = useState(false);
   const [scrub, setScrub] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
 
@@ -61,7 +75,7 @@ export function HistorySheet({ item, onClose }: Props) {
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`Price history: ${product.title}`}
+      aria-label={`Price details: ${product.title}`}
       onClick={onClose}
       style={{
         position: 'fixed', inset: 0, background: '#000A', zIndex: 60,
@@ -81,7 +95,7 @@ export function HistorySheet({ item, onClose }: Props) {
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 11, color: P.muted, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase' }}>
-              Price history
+              Price details
             </div>
             <h2 style={{
               margin: '3px 0 0', fontFamily: P.display, fontSize: 16, fontWeight: 700,
@@ -204,10 +218,18 @@ export function HistorySheet({ item, onClose }: Props) {
           <Stat label="Lowest" value={chart?.low ? formatRand(st.lowest) : '—'}
                 sub={chart?.low && st.lowestAt ? dayLabel(st.lowestAt, now) : 'no change yet'}
                 color={P.green} />
-          <Stat label="Usual" value={st.observations > 1 ? formatRand(st.typical) : formatRand(st.current)}
-                sub="most days" />
+          <Stat label="Usual" value={formatRand(usualPrice(history, now))}
+                sub={trackedDays > WINDOW ? `last ${WINDOW} days` : 'most days'} />
           <Stat label="Tracked" value={trackedDays < 1 ? 'today' : `${trackedDays} day${trackedDays === 1 ? '' : 's'}`}
                 sub={startLabel ? `since ${startLabel}` : ''} />
+        </div>
+
+        <div style={{
+          marginTop: 14, background: `${CALL_COLOR[advice.call]}14`, borderLeft: `3px solid ${CALL_COLOR[advice.call]}`,
+          borderRadius: 10, padding: '10px 12px', fontSize: 13, lineHeight: 1.5,
+        }}>
+          <strong style={{ color: advice.call === 'fair' ? P.text : CALL_COLOR[advice.call] }}>{advice.label}.</strong> {advice.reason}
+          {said.map(f => <div key={f} style={{ marginTop: 5, color: P.sub }}>{f}</div>)}
         </div>
 
         <h3 style={{
@@ -217,7 +239,7 @@ export function HistorySheet({ item, onClose }: Props) {
           Every change · {entries.length}
         </h3>
         <ol style={{ listStyle: 'none', margin: 0, padding: 0, border: `1px solid ${P.border}`, borderRadius: 14, overflow: 'hidden' }}>
-          {entries.map((e, n) => (
+          {(all ? entries : entries.slice(0, FEW)).map((e, n) => (
             <li key={e.at} style={{
               display: 'flex', alignItems: 'center', gap: 10, padding: '11px 12px',
               borderTop: n === 0 ? 'none' : `1px solid ${P.border}`,
@@ -261,11 +283,60 @@ export function HistorySheet({ item, onClose }: Props) {
             </li>
           ))}
         </ol>
+        {!all && entries.length > FEW && (
+          <button onClick={() => setAll(true)} style={{ ...btn(P.violet, false), marginTop: 8 }}>
+            Show all {entries.length}
+          </button>
+        )}
 
         <p style={{ margin: '12px 2px 0', fontSize: 11, color: P.muted, lineHeight: 1.5 }}>
           Checked every morning. A line appears only when the price or the stock changes,
           so a price that held for weeks is one line, not one per day.
         </p>
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'space-between', marginTop: 16 }}>
+          <button onClick={() => setLinking(l => !l)} aria-expanded={linking} style={btn(P.sub, false)}>
+            <Link2 size={13} /> Add another shop
+          </button>
+          {/* Two taps: the first asks. */}
+          <button onClick={() => (sure ? onRemove(track.id) : setSure(true))} onBlur={() => setSure(false)}
+                  style={btn(sure ? P.red : P.muted, sure)}>
+            <Trash2 size={13} /> {sure ? 'Tap again to stop' : 'Stop tracking'}
+          </button>
+        </div>
+
+        {linking && (
+          <form
+            onSubmit={async e => {
+              e.preventDefault();
+              if (await onAddLink(track.id, link)) { setLink(''); setLinking(false); }
+            }}
+            style={{ display: 'grid', gap: 6, marginTop: 10 }}
+          >
+            <div style={{ display: 'flex', gap: 6 }}>
+              <input
+                autoFocus
+                value={link}
+                onChange={e => setLink(e.target.value)}
+                placeholder="Paste the other shop’s link"
+                aria-label="The other shop’s link"
+                inputMode="url"
+                style={{
+                  flex: 1, minWidth: 0, background: P.raised, color: P.text,
+                  border: `1px solid ${P.border}`, borderRadius: 10,
+                  // 16px: iOS zooms the whole page into any smaller input.
+                  padding: '8px 10px', fontSize: 16, fontFamily: P.body,
+                }}
+              />
+              <button type="submit" disabled={!link.trim()} style={btn(P.violet, true)}>Add</button>
+            </div>
+            <p style={{ margin: 0, fontSize: 11.5, color: P.muted, lineHeight: 1.45 }}>
+              Baby City, Checkers or PnP: open the same product there, copy its link and
+              paste it here. Adding it says it is the same thing, so its price is compared
+              from now on, the first one within half an hour.
+            </p>
+          </form>
+        )}
       </div>
     </div>
   );

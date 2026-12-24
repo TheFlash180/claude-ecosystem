@@ -245,6 +245,19 @@ counted shop. The rules that make it trustworthy, all deliberate:
   within 10% of the target or, with no target, 3 days away. The rules are
   `notify-pricewatch/alert.ts`, which the app's vitest replays over real
   histories: change a rule there and read what the replay says.
+- **Each card answers one question: buy, wait or fair** (24 December 2026,
+  `lib/insight.ts`, joined to the shops in `adviceFor`). Every sentence is a
+  count of what happened ("cheaper on 55 of the last 60 days"), never a
+  forecast. `insight.test.ts` replays the rules over seven real histories
+  (`histories.ts`): after "Better to wait" a price 5% lower came within 30
+  days 82% of the time, after "Good time to buy" 35%. The rules were tuned on
+  those same few products, so do not quote the figures as a promise, and read
+  the replay before changing a threshold. Four things in it are deliberate:
+  a price at its lowest is not a bargain once it has settled there; a price
+  on an out-of-stock listing counts for nothing; a price not read in 48 hours
+  gets no verdict; and a shop's "was" price is called out only after 30 days
+  without ever seeing it. No weekday pattern held up, so none is shown.
+  The chart, the shops and Stop tracking are in `DetailSheet`, a tap away.
 - Links are device-scoped through the track (`pricewatch_list_links`,
   `pricewatch_decide_link`, `pricewatch_add_link`); the table itself has no
   policy and is granted to `service_role` only. `pricewatch_products.watched`
@@ -910,5 +923,5 @@ exactly what a naive lean-protein filter would surface first.
   page was a marketplace seller's price, which the household does not want
   counted (Amazon's own only). Its official API needs an affiliate account
   with 10 sales in 30 days. The results of the November probe were not kept.
-  Each card's "Check Amazon" button only opens a search there for the person
+  Each card's "Amazon" button only opens a search there for the person
   to read (`lib/amazon.ts`); nothing fetches or counts it.
