@@ -1,6 +1,7 @@
 // Ultimate Sport Watch: F1 auto-sync (copy of record — deployed as sync-f1).
 // Called daily by pg_cron. Pulls the season calendar (race + qualifying +
-// sprint sessions) from the free Jolpica Ergast-compatible API and upserts
+// sprint sessions), and from October next season's too (calendar.ts), from the
+// free Jolpica Ergast-compatible API and upserts
 // sport_events rows; fills in race winners for finished rounds that don't
 // have a result yet. Manual fields (channel, note, watch_url, is_special,
 // non-empty result) are never overwritten. Result-fetch failures are
@@ -15,6 +16,7 @@
 // RETIRE_AFTER_DAYS for the guard.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
+import { emptyIsNormal, resultDue, seasonsToSync, sessionTime, type SessionTime } from "./calendar.ts";
 
 const API = "https://api.jolpi.ca/ergast/f1";
 const SOURCE_KEY = "f1-jolpica";
@@ -42,11 +44,6 @@ const DEFAULT_CHANNEL = "SuperSport Grand Prix (DStv 214)";
  *  consecutive daily runs, not one bad response. Same shape as marvel's
  *  missing_since and price-watch's delisted_at, without a new column. */
 const RETIRE_AFTER_DAYS = 3;
-
-function isoDate(date?: string, time?: string): string | null {
-  if (!date) return null;
-  return `${date}T${time ?? "12:00:00Z"}`;
-}
 
 // One retry after a pause on 429/5xx — the free API has busy moments.
 async function fetchWithRetry(url: string): Promise<Response> {
@@ -92,122 +89,133 @@ Deno.serve(async (req) => {
     });
   };
 
-  const season = new Date().getUTCFullYear();
-  const schedRes = await fetchWithRetry(`${API}/${season}.json?limit=100`);
-  if (!schedRes.ok) {
-    return await fail(`Jolpica schedule fetch failed: ${schedRes.status}`, 502);
-  }
-  const sched = await schedRes.json();
-  const races: any[] = sched?.MRData?.RaceTable?.Races ?? [];
-  if (races.length === 0) {
-    return await fail("empty schedule", 502);
-  }
-
-  const { data: existingRows, error: exErr } = await sb
-    .from("sport_events")
-    .select("id, f1_round, f1_session, result, channel")
-    .eq("f1_season", season);
-  if (exErr) {
-    return await fail(exErr.message, 500);
-  }
-  const existing = new Map<string, { id: string; result: string | null; channel: string | null }>();
-  for (const r of existingRows ?? []) {
-    existing.set(`${r.f1_round}|${r.f1_session}`, { id: r.id, result: r.result, channel: r.channel });
-  }
-
+  const now = Date.now();
+  let raceCount = 0;
   let upserted = 0;
   let writeErrors = 0;
   let resultsFilled = 0;
   const resultErrors: string[] = [];
-  const now = Date.now();
-
-  for (const race of races) {
-    const round = Number(race.round);
-    const flag = FLAGS[race.Circuit?.Location?.country ?? ""] ?? "\u{1F3C1}";
-    const venue = [race.Circuit?.circuitName, race.Circuit?.Location?.locality]
-      .filter(Boolean).join(", ");
-
-    const sessions: { key: string; date: string | null; label: string }[] = [
-      { key: "race", date: isoDate(race.date, race.time), label: "" },
-      { key: "qualifying", date: isoDate(race.Qualifying?.date, race.Qualifying?.time), label: " · Qualifying" },
-      { key: "sprint", date: isoDate(race.Sprint?.date, race.Sprint?.time), label: " · Sprint" },
-    ];
-
-    for (const s of sessions) {
-      if (s.key !== "race" && !s.date) continue; // no such session this weekend
-      const found = existing.get(`${round}|${s.key}`);
-      const home = s.key === "race" ? race.raceName : `${race.raceName}${s.label}`;
-      const patch = {
-        event_date: s.date,
-        venue,
-        home,
-        home_flag: flag,
-        updated_at: new Date().toISOString(),
-      };
-      if (found) {
-        const { error } = await sb.from("sport_events").update(patch).eq("id", found.id);
-        if (!error) upserted++;
-        else writeErrors++;
-      } else {
-        const { error } = await sb.from("sport_events").insert({
-          id: `f1-${season}-r${round}-${s.key}`,
-          sport: "f1",
-          competition: `Formula 1 ${season} · Round ${round}${s.label}`,
-          away: null,
-          away_flag: null,
-          channel: DEFAULT_CHANNEL,
-          f1_season: season,
-          f1_round: round,
-          f1_session: s.key,
-          ...patch,
-        });
-        if (!error) upserted++;
-        else writeErrors++;
-      }
-    }
-
-    // Winner for finished races that don't have a result yet (capped per run
-    // to stay polite to the API; the daily cron catches up).
-    const raceEntry = existing.get(`${round}|race`);
-    const raceTime = isoDate(race.date, race.time);
-    const finished = raceTime !== null && new Date(raceTime).getTime() + 3 * 3600000 < now;
-    if (finished && raceEntry && !raceEntry.result && resultsFilled < 6) {
-      const resRes = await fetchWithRetry(`${API}/${season}/${round}/results.json?limit=1`);
-      if (!resRes.ok) {
-        resultErrors.push(`r${round}: HTTP ${resRes.status}`);
-        continue;
-      }
-      const resJson = await resRes.json();
-      const winner = resJson?.MRData?.RaceTable?.Races?.[0]?.Results?.[0];
-      if (winner?.position === "1") {
-        const label = `\u{1F3C6} ${winner.Driver?.givenName ?? ""} ${winner.Driver?.familyName ?? ""}`.trim()
-          + (winner.Constructor?.name ? ` (${winner.Constructor.name})` : "");
-        const { error } = await sb.from("sport_events")
-          .update({ result: label, updated_at: new Date().toISOString() })
-          .eq("id", raceEntry.id);
-        if (!error) resultsFilled++;
-      }
-    }
-  }
-
-  // ---- retire sessions the calendar has dropped ----
-  // Only after a run in which every session write landed: a row whose update
-  // failed was not refreshed, and must not start to look abandoned. Only
-  // future, feed-owned rows (f1_round set) — history and anything entered by
-  // hand are never touched. Reminders on a retired row cascade with it rather
-  // than firing for a session that is not happening.
   const retired: string[] = [];
-  if (writeErrors === 0) {
-    const { data: gone, error } = await sb.from("sport_events")
-      .delete()
-      .eq("sport", "f1")
-      .eq("f1_season", season)
-      .not("f1_round", "is", null)
-      .gt("event_date", new Date(now).toISOString())
-      .lt("updated_at", new Date(now - RETIRE_AFTER_DAYS * 86400000).toISOString())
-      .select("id");
-    if (error) resultErrors.push(`retire: ${error.message}`);
-    else for (const r of gone ?? []) retired.push(r.id);
+  const seasons = seasonsToSync(new Date(now));
+
+  for (const season of seasons) {
+    const seasonWriteErrors = writeErrors;
+    const schedRes = await fetchWithRetry(`${API}/${season}.json?limit=100`);
+    if (!schedRes.ok) {
+      return await fail(`Jolpica schedule fetch failed: ${schedRes.status}`, 502);
+    }
+    const sched = await schedRes.json();
+    // Without the list itself, an odd reply would pass for "not published yet".
+    const races: any[] | undefined = sched?.MRData?.RaceTable?.Races;
+    if (!Array.isArray(races)) {
+      return await fail(`unreadable ${season} calendar`, 502);
+    }
+    raceCount += races.length;
+    if (races.length === 0) {
+      if (emptyIsNormal(season, new Date(now))) continue; // not published yet
+      return await fail(`no races in the ${season} calendar`, 502);
+    }
+
+    const { data: existingRows, error: exErr } = await sb
+      .from("sport_events")
+      .select("id, f1_round, f1_session, result, channel")
+      .eq("f1_season", season);
+    if (exErr) {
+      return await fail(exErr.message, 500);
+    }
+    const existing = new Map<string, { id: string; result: string | null; channel: string | null }>();
+    for (const r of existingRows ?? []) {
+      existing.set(`${r.f1_round}|${r.f1_session}`, { id: r.id, result: r.result, channel: r.channel });
+    }
+
+    for (const race of races) {
+      const round = Number(race.round);
+      const flag = FLAGS[race.Circuit?.Location?.country ?? ""] ?? "\u{1F3C1}";
+      const venue = [race.Circuit?.circuitName, race.Circuit?.Location?.locality]
+        .filter(Boolean).join(", ");
+
+      const sessions: { key: string; when: SessionTime | null; label: string }[] = [
+        { key: "race", when: sessionTime(race.date, race.time), label: "" },
+        { key: "qualifying", when: sessionTime(race.Qualifying?.date, race.Qualifying?.time), label: " · Qualifying" },
+        { key: "sprint", when: sessionTime(race.Sprint?.date, race.Sprint?.time), label: " · Sprint" },
+      ];
+
+      for (const s of sessions) {
+        if (s.key !== "race" && !s.when) continue; // no such session this weekend
+        const found = existing.get(`${round}|${s.key}`);
+        const home = s.key === "race" ? race.raceName : `${race.raceName}${s.label}`;
+        const patch = {
+          event_date: s.when?.at ?? null,
+          time_tbc: s.when?.timeTbc ?? false,
+          venue,
+          home,
+          home_flag: flag,
+          updated_at: new Date().toISOString(),
+        };
+        if (found) {
+          const { error } = await sb.from("sport_events").update(patch).eq("id", found.id);
+          if (!error) upserted++;
+          else writeErrors++;
+        } else {
+          const { error } = await sb.from("sport_events").insert({
+            id: `f1-${season}-r${round}-${s.key}`,
+            sport: "f1",
+            competition: `Formula 1 ${season} · Round ${round}${s.label}`,
+            away: null,
+            away_flag: null,
+            channel: DEFAULT_CHANNEL,
+            f1_season: season,
+            f1_round: round,
+            f1_session: s.key,
+            ...patch,
+          });
+          if (!error) upserted++;
+          else writeErrors++;
+        }
+      }
+
+      // Winner for finished races that don't have a result yet (capped per run
+      // to stay polite to the API; the daily cron catches up).
+      const raceEntry = existing.get(`${round}|race`);
+      const raceTime = sessionTime(race.date, race.time);
+      const finished = raceTime !== null && resultDue(raceTime, now);
+      if (finished && raceEntry && !raceEntry.result && resultsFilled < 6) {
+        const resRes = await fetchWithRetry(`${API}/${season}/${round}/results.json?limit=1`);
+        if (!resRes.ok) {
+          resultErrors.push(`r${round}: HTTP ${resRes.status}`);
+          continue;
+        }
+        const resJson = await resRes.json();
+        const winner = resJson?.MRData?.RaceTable?.Races?.[0]?.Results?.[0];
+        if (winner?.position === "1") {
+          const label = `\u{1F3C6} ${winner.Driver?.givenName ?? ""} ${winner.Driver?.familyName ?? ""}`.trim()
+            + (winner.Constructor?.name ? ` (${winner.Constructor.name})` : "");
+          const { error } = await sb.from("sport_events")
+            .update({ result: label, updated_at: new Date().toISOString() })
+            .eq("id", raceEntry.id);
+          if (!error) resultsFilled++;
+        }
+      }
+    }
+
+    // ---- retire sessions the calendar has dropped ----
+    // Only after a run in which every session write landed: a row whose update
+    // failed was not refreshed, and must not start to look abandoned. Only
+    // future, feed-owned rows (f1_round set) — history and anything entered by
+    // hand are never touched. Reminders on a retired row cascade with it rather
+    // than firing for a session that is not happening.
+    if (writeErrors === seasonWriteErrors) {
+      const { data: gone, error } = await sb.from("sport_events")
+        .delete()
+        .eq("sport", "f1")
+        .eq("f1_season", season)
+        .not("f1_round", "is", null)
+        .gt("event_date", new Date(now).toISOString())
+        .lt("updated_at", new Date(now - RETIRE_AFTER_DAYS * 86400000).toISOString())
+        .select("id");
+      if (error) resultErrors.push(`retire: ${error.message}`);
+      else for (const r of gone ?? []) retired.push(r.id);
+    }
   }
 
   // A result fetch that got rate-limited is a partial run, not a clean one, so
@@ -217,13 +225,13 @@ Deno.serve(async (req) => {
     last_error: resultErrors.length === 0 && writeErrors === 0
       ? null
       : [...resultErrors, ...(writeErrors ? [`${writeErrors} session writes failed`] : [])].join("; "),
-    last_count: races.length,
+    last_count: raceCount,
   };
   if (resultErrors.length === 0 && writeErrors === 0) health.last_ok_at = startedAt;
   await sb.from("sport_sources").update(health).eq("key", SOURCE_KEY);
 
   return new Response(
-    JSON.stringify({ season, races: races.length, upserted, writeErrors, retired, resultsFilled, resultErrors }),
+    JSON.stringify({ seasons, races: raceCount, upserted, writeErrors, retired, resultsFilled, resultErrors }),
     { headers: { "Content-Type": "application/json" } },
   );
 });

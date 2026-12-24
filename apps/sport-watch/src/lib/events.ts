@@ -23,6 +23,9 @@ interface DbEventRow {
   is_special: boolean;
   is_conditional: boolean;
   date_tbc: boolean;
+  /** Absent from a list this phone kept from before the column. */
+  time_tbc?: boolean;
+  f1_session?: string | null;
 }
 
 interface DbCategoryRow {
@@ -53,6 +56,8 @@ function fromDb(r: DbEventRow): SportEvent {
     isSpecial: r.is_special,
     isConditional: r.is_conditional,
     dateTBC: r.date_tbc,
+    timeTBC: r.time_tbc ?? false,
+    f1Session: r.f1_session ?? undefined,
   };
 }
 
@@ -148,13 +153,4 @@ export async function fetchEvents(): Promise<RegistryData> {
   } catch {
     return cachedEvents();
   }
-}
-
-export function sortEvents(events: SportEvent[]): SportEvent[] {
-  return [...events].sort((a, b) => {
-    if (!a.date && !b.date) return 0;
-    if (!a.date) return 1;
-    if (!b.date) return -1;
-    return a.date.getTime() - b.date.getTime();
-  });
 }

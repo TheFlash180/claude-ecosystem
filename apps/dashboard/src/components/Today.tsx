@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useRetry } from '@ecosystem/shared';
+import { useNow, useRetry } from '@ecosystem/shared';
 import { buildToday, missingLine, quietLine, type TodayInput } from '../lib/today';
 import { ALL, canRead, EMPTY, fetchSource, nameOf, type Key } from '../lib/todayData';
 import { metaFor } from '../lib/appMeta';
-import { useNow } from '../lib/useNow';
 
 /** While the hub is open the last feed is read this often: the other phone may
  *  have logged one. The rest changes about once a day and is read on opening

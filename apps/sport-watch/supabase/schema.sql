@@ -53,6 +53,9 @@ create table sport_events (
   is_special boolean not null default false,
   is_conditional boolean not null default false,
   date_tbc boolean not null default false,
+  -- The day is known and the time is not: event_date is then midday SAST on
+  -- that day, and only its date means anything (time_tbc.sql).
+  time_tbc boolean not null default false,
   f1_season int,
   f1_round int,
   f1_session text check (f1_session in ('race','qualifying','sprint')),

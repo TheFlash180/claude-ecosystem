@@ -23,6 +23,7 @@
 // repoints and re-arms them when a kick-off moves.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
+import { kickoffOf } from "./kickoff.ts";
 
 const API = "https://api.wr-rims-prod.pulselive.com/rugby/v3/match";
 const UA = { "User-Agent": "sa-sport-watch/1.0 (personal PWA; daily sync)" };
@@ -111,6 +112,8 @@ async function fetchWithRetry(url: string): Promise<Response> {
 interface Fixture {
   matchId: string;
   kickoff: string;
+  /** The day is known, the time is not. */
+  timeTbc: boolean;
   competition: string;
   home: string;
   away: string;
@@ -136,10 +139,12 @@ function toFixture(m: any): Fixture | null {
   const a = team(String(teams[1]?.name ?? ""));
   const rawComp = String(m?.competition ?? "Rugby");
   const scores: any[] = m?.scores ?? [];
+  const { at, timeTbc } = kickoffOf(millis, m?.time?.gmtOffset);
 
   return {
     matchId: String(m.matchId),
-    kickoff: new Date(millis).toISOString(),
+    kickoff: at,
+    timeTbc,
     competition: competitionLabel(rawComp),
     home: h.name,
     away: a.name,
@@ -271,6 +276,7 @@ Deno.serve(async (req) => {
     const label = `${f.home} vs ${f.away}`;
     const patch: Record<string, unknown> = {
       event_date: f.kickoff,
+      time_tbc: f.timeTbc,
       venue: f.venue,
       home: f.home,
       away: f.away,

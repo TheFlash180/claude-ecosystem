@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Settings, X } from "lucide-react";
 import { catOf, S, type Category, type CatMap, type SportEvent, type SportKey } from "../lib/config";
 import { sb } from "../lib/supabase";
-import { fmtDate, fmtTime } from "../lib/time";
+import { whenText } from "../lib/time";
 
 // Owner page (#/admin): add, edit and remove events AND sport categories
 // without a redeploy. Every action is verified inside Postgres against the
@@ -381,7 +381,7 @@ export default function AdminPage({
                 {ev.home}{ev.away ? ` vs ${ev.away}` : ""}{ev.result ? ` · ${ev.result}` : ""}
               </div>
               <div style={{ color: S.sub, fontSize: 11 }}>
-                {ev.date ? `${fmtDate(ev.date)} · ${fmtTime(ev.date)}` : "Date TBC"}
+                {whenText(ev)}
               </div>
             </div>
             <button onClick={() => { setEditingId(ev.id); setAdding(false); setDraft(toDraft(ev)); }}

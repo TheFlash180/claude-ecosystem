@@ -1,6 +1,6 @@
 # Access-rule tests (tooling/test-household-access.sh, test-api-write-grants.sh, test-default-privileges.sh,
 # test-device-scope.sh, test-household-volume.sh,
-# test-baby-logger.sh) on every pull request and push to main, against a throwaway Postgres 17 on the runner
+# test-baby-logger.sh, test-sport-watch.sh) on every pull request and push to main, against a throwaway Postgres 17 on the runner
 # with made-up data. Nothing here touches Supabase.
 name: Database tests
 
@@ -45,3 +45,6 @@ jobs:
 
       - name: Baby Logger schema test
         run: docker run --rm --network host -v "$PWD:/w" -w /w -e PGURL=postgres://postgres@127.0.0.1:5432/postgres postgres:17 bash tooling/test-baby-logger.sh
+
+      - name: Sport Watch schema test
+        run: docker run --rm --network host -v "$PWD:/w" -w /w -e PGURL=postgres://postgres@127.0.0.1:5432/postgres postgres:17 bash tooling/test-sport-watch.sh

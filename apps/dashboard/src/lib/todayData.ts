@@ -48,7 +48,7 @@ async function fetchSport(sb: Client): Promise<SportRow[]> {
   const now = Date.now();
   const data = must(await sb
     .from('sport_events')
-    .select('competition, home, away, home_flag, away_flag, event_date, result')
+    .select('competition, home, away, home_flag, away_flag, event_date, time_tbc, result')
     .eq('date_tbc', false)
     .gt('event_date', new Date(now - LIVE_MS).toISOString())
     .lt('event_date', new Date(now + (SPORT_DAYS + 1) * 86400_000).toISOString())
@@ -56,7 +56,7 @@ async function fetchSport(sb: Client): Promise<SportRow[]> {
     .limit(10));
   return (data ?? []).map(r => ({
     competition: r.competition, home: r.home, away: r.away,
-    homeFlag: r.home_flag, awayFlag: r.away_flag, date: r.event_date, result: r.result,
+    homeFlag: r.home_flag, awayFlag: r.away_flag, date: r.event_date, timeTbc: r.time_tbc, result: r.result,
   }));
 }
 

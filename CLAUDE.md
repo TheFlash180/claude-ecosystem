@@ -86,7 +86,7 @@ one too. With nothing near it says so, and only once every source was read.
 **A hub left open must not show an old feed.** It used to read once, on
 opening, so coming back to it said "Fed 3h 28m ago" with a feed logged half an
 hour before. It now reads everything on coming back and the feed every minute
-(`lib/useNow.ts`), and once it has not been able to check for 3 minutes the
+(`useNow`, now in `packages/shared`), and once it has not been able to check for 3 minutes the
 card stops counting and says "Last known feed 19:12".
 
 **Today adds no RPC and no policy.** It reads three kinds of row: world data
@@ -163,6 +163,28 @@ replays it for the other seven apps in a real browser, and CI runs it:
 - **Workout Plan and the hub use the shared `sessionState`**: "no session" with
   no signal is not signed out, and a read sent as a stranger comes back empty.
 - Sport Watch keeps its own older cache (`lib/eventsCache.ts`), same idea.
+
+**Sport Watch never states what it has not been told** (December 2026):
+
+- **`sport_events.time_tbc` means the day is known and the time is not.**
+  World Rugby sends such a match as midnight at the ground, and Jolpica leaves
+  the time out. The app used to show "Fri 17 Sept, 16:00" for a match on
+  Saturday the 18th. `event_date` is then midday SAST on the right day, and
+  only its date means anything. Anything new that reads `event_date` has to
+  check it: the app, the hub, the morning summary, the calendar feed and the
+  push sender do. The sender waits until the time is confirmed, and it reads
+  the fixture's own date, not the reminder's copy of it.
+- **An empty F1 calendar is normal until March, and a fault after.**
+  `sync-f1` also reads next season from October (`calendar.ts`). Between
+  seasons the page says the calendar is not out yet, but not while the F1 feed
+  is failing.
+- **A reminder is "set" only when the server lists it.** `matchServer`
+  (`lib/reminders.ts`) compares, writes and reads the list back; toasts wait
+  for that. What has not arrived is retried every 15 seconds and on opening,
+  changed lead times included.
+- **The page is one next match, then months** (`lib/list.ts`). Played shows
+  only results, for a month. A finished match without one says so for two days,
+  and qualifying and sprints never get one, so they are left out.
 
 **Marvel Watch's Out Now list is dismissible, and the dismissal is
 device-scoped.** `marvel_watched` is one row per (device, title) behind

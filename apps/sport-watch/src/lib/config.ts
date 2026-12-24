@@ -51,11 +51,15 @@ export interface SportEvent {
   isConditional?: boolean;
   isSpecial?: boolean;
   dateTBC?: boolean;
+  /** The day is known, the time is not: `date` is midday SAST on it. */
+  timeTBC?: boolean;
+  f1Session?: string;
 }
 
 /** "🇿🇦 Springboks" — but never the string "null" when a flag was left out. */
 export function flagName(flag: string | null | undefined, name: string): string {
-  return [flag, name].filter(Boolean).join(' ');
+  // The space does not break, or a flag ends one line and its team starts the next.
+  return [flag, name].filter(Boolean).join('\u00a0');
 }
 
 /** "🇿🇦 Springboks vs 🇳🇿 All Blacks" (flags optional). */

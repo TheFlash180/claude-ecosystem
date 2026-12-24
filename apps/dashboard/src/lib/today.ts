@@ -100,6 +100,8 @@ export interface SportRow {
   home: string; away: string | null;
   homeFlag: string | null; awayFlag: string | null;
   date: string;
+  /** The day is known, the time is not: `date` is midday on it. */
+  timeTbc?: boolean;
   result: string | null;
 }
 
@@ -164,13 +166,15 @@ export function sportCards(events: SportRow[], today = sastDay(), now = Date.now
   const rows = [...events].sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
   const on = rows.filter(e => {
     const since = now - Date.parse(e.date);
-    return since >= 0 && since < LIVE_MS && !e.result;
+    return since >= 0 && since < LIVE_MS && !e.result && !e.timeTbc;
   });
   const cards = on.map(e => card(e, 'On now'));
   const next = rows.find(e => Date.parse(e.date) > now);
   if (next) {
     const { day, time } = sastParts(next.date);
-    if (daysBetween(today, day) <= SPORT_DAYS) cards.push(card(next, `${relativeDay(day, today)} ${time}`));
+    if (daysBetween(today, day) <= SPORT_DAYS) {
+      cards.push(card(next, next.timeTbc ? relativeDay(day, today) : `${relativeDay(day, today)} ${time}`));
+    }
   }
   return cards;
 }

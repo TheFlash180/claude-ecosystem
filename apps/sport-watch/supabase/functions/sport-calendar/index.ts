@@ -10,6 +10,11 @@ function icsDate(d: Date): string {
   return d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
 }
 
+/** yyyymmdd in South Africa, for a day whose time is not confirmed. */
+function icsDay(d: Date): string {
+  return d.toLocaleDateString("en-CA", { timeZone: "Africa/Johannesburg" }).replace(/-/g, "");
+}
+
 function esc(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n");
 }
@@ -24,7 +29,7 @@ Deno.serve(async () => {
   const from = new Date(Date.now() - 30 * 86400000).toISOString();
   const [evRes, catRes] = await Promise.all([
     sb.from("sport_events")
-      .select("id, sport, competition, home, away, event_date, venue, channel, note, result")
+      .select("id, sport, competition, home, away, event_date, time_tbc, venue, channel, note, result")
       .gte("event_date", from)
       .order("event_date"),
     sb.from("sport_categories").select("key, icon, live_minutes"),
@@ -57,14 +62,15 @@ Deno.serve(async () => {
     const end = new Date(start.getTime() + (durations[ev.sport] ?? 7200000));
     const icon = icons[ev.sport] ?? "\u{1F3C5}";
     const summary = `${icon} ${ev.home}${ev.away ? ` vs ${ev.away}` : ""}`;
-    const desc = [ev.competition, ev.channel ? `\u{1F4FA} ${ev.channel}` : null, ev.note, ev.result ? `Result: ${ev.result}` : null]
+    const desc = [ev.competition, ev.time_tbc ? "Time not confirmed yet" : null, ev.channel ? `\u{1F4FA} ${ev.channel}` : null, ev.note, ev.result ? `Result: ${ev.result}` : null]
       .filter(Boolean).join("\n");
     lines.push(
       "BEGIN:VEVENT",
       `UID:${ev.id}@sa-sport-watch`,
       `DTSTAMP:${stamp}`,
-      `DTSTART:${icsDate(start)}`,
-      `DTEND:${icsDate(end)}`,
+      ...(ev.time_tbc
+        ? [`DTSTART;VALUE=DATE:${icsDay(start)}`, `DTEND;VALUE=DATE:${icsDay(new Date(start.getTime() + 86400000))}`]
+        : [`DTSTART:${icsDate(start)}`, `DTEND:${icsDate(end)}`]),
       `SUMMARY:${esc(summary)}`,
       ...(ev.venue ? [`LOCATION:${esc(ev.venue)}`] : []),
       ...(desc ? [`DESCRIPTION:${esc(desc)}`] : []),

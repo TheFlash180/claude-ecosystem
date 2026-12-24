@@ -3,7 +3,7 @@ import { catOf, DEFAULT_CATEGORIES, flagName, matchTitle, toCatMap } from '../co
 
 describe('flagName / matchTitle', () => {
   it('joins flag and name', () => {
-    expect(flagName('🇿🇦', 'Springboks')).toBe('🇿🇦 Springboks');
+    expect(flagName('🇿🇦', 'Springboks')).toBe('🇿🇦\u00a0Springboks');
   });
 
   it('never renders "null" or dangling spaces when a flag was left out', () => {
@@ -16,7 +16,7 @@ describe('flagName / matchTitle', () => {
 
   it('mixes flagged and unflagged sides cleanly', () => {
     expect(matchTitle({ home: 'Springboks', away: 'Barbarians', homeFlag: '🇿🇦', awayFlag: null }))
-      .toBe('🇿🇦 Springboks vs Barbarians');
+      .toBe('🇿🇦\u00a0Springboks vs Barbarians');
   });
 });
 

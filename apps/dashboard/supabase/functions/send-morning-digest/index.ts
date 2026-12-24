@@ -70,7 +70,7 @@ Deno.serve(async (req) => {
   // ---- world data, the same for everyone ----
   const [evRes, mvRes] = await Promise.all([
     sb.from("sport_events")
-      .select("sport, home, away, home_flag, away_flag, event_date")
+      .select("sport, home, away, home_flag, away_flag, event_date, time_tbc")
       .gt("event_date", new Date(now).toISOString())
       .lt("event_date", new Date(now + 26 * 3600000).toISOString()),
     sb.from("marvel_titles")
@@ -84,7 +84,7 @@ Deno.serve(async (req) => {
 
   const events = (evRes.data ?? []).map((e) => ({
     sport: e.sport, home: e.home, away: e.away,
-    homeFlag: e.home_flag, awayFlag: e.away_flag, date: e.event_date,
+    homeFlag: e.home_flag, awayFlag: e.away_flag, date: e.event_date, timeTbc: e.time_tbc,
   }));
   const releases = (mvRes.data ?? []).map((t) => ({ title: t.title, mediaType: t.media_type }));
 

@@ -47,6 +47,13 @@ describe('buildEventIcs', () => {
     expect(ics.endsWith('END:VCALENDAR\r\n')).toBe(true);
   });
 
+  it('is all day while the time is not confirmed', () => {
+    const ics = buildEventIcs({ ...bokTest, date: new Date('2027-09-18T10:00:00Z'), timeTBC: true }, CATS)!;
+    expect(ics).toContain('DTSTART;VALUE=DATE:20270918\r\nDTEND;VALUE=DATE:20270919');
+    expect(ics).toContain('Time not confirmed yet');
+    expect(ics).not.toContain('T100000Z');
+  });
+
   it('uses the category live window for the event duration (boxing runs 5h)', () => {
     const ics = buildEventIcs({
       ...bokTest,

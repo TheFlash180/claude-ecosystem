@@ -1,7 +1,8 @@
 // Ultimate Sport Watch push sender (copy of record — deployed as
 // send-sport-reminders). Called by pg_cron every 15 minutes; sends a Web
 // Push for every un-notified reminder whose per-reminder lead window
-// (lead_minutes before kick-off) has opened. The VAPID private key comes
+// (lead_minutes before kick-off) has opened. The fixture's own date is what
+// counts, and one whose time is not confirmed yet waits until it is. The VAPID private key comes
 // from the VAPID_PRIVATE_KEY secret if set, else Supabase Vault via
 // get_vapid_private_key() (service-role only — see ../schema.sql).
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
@@ -67,17 +68,18 @@ Deno.serve(async (req) => {
 
   const { data: reminders, error } = await sb
     .from("sport_push_reminders")
-    .select("id, event_id, event_date, event_label, lead_minutes, sub_id, sport_push_subs(endpoint, p256dh, auth)")
+    .select("id, event_label, lead_minutes, sub_id, sport_push_subs(endpoint, p256dh, auth), sport_events!inner(event_date, time_tbc)")
     .eq("notified", false)
-    .gte("event_date", now.toISOString())
-    .lte("event_date", horizon.toISOString());
+    .eq("sport_events.time_tbc", false)
+    .gte("sport_events.event_date", now.toISOString())
+    .lte("sport_events.event_date", horizon.toISOString());
 
   if (error) {
     return new Response(JSON.stringify({ error: error.message }), { status: 500 });
   }
 
   const due = (reminders ?? []).filter((r) => {
-    const start = new Date(r.event_date).getTime();
+    const start = new Date((r as any).sport_events.event_date).getTime();
     const lead = (r.lead_minutes ?? 60) * 60000;
     return start - lead <= now.getTime();
   });
@@ -94,7 +96,7 @@ Deno.serve(async (req) => {
     const sub = (r as any).sport_push_subs;
     if (!sub?.endpoint) continue;
 
-    const eventDate = new Date(r.event_date);
+    const eventDate = new Date((r as any).sport_events.event_date);
     const mins = Math.max(1, Math.round((eventDate.getTime() - now.getTime()) / 60000));
 
     const payload = JSON.stringify({
