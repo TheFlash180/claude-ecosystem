@@ -128,6 +128,30 @@ app still draws its own banner in its own palette. It lives in
 `packages/shared`, so **that package now has its own vitest run** — `npm test`
 covers it like any app.
 
+**A load that failed is never shown as empty** (24 December 2026). Every app
+but Baby Logger used to turn a failed read into an empty list: "0 recipes",
+"add a vehicle", a shopping list blanked mid-shop. `npm run test:failed-loads`
+replays it for the other seven apps in a real browser, and CI runs it:
+
+- **A read returns null (or throws) when it failed**, never `[]`. `useLoad`
+  (`packages/shared/src/useLoad.ts`) then keeps what is on screen and retries
+  every 15 seconds and on coming back; `LoadNotice` says so in the app's own
+  colour. Writes go through its `write`, so a read that began before a tap
+  cannot undo it.
+- **Each app keeps its last good answer on the phone, with its time**
+  (`lastGood.ts`), and says how old it is. It is in the Cache API, not
+  localStorage: all apps share one 5 MB localStorage with Baby Logger's unsent
+  entries. Data behind a sign-in uses a `PERSONAL` key, dropped on sign-out.
+  What is saved must survive JSON (no Date, Map or Set).
+- **No service worker caches Supabase replies any more.** They answered slow
+  reads with old rows that looked current. Do not put `runtimeCaching` for
+  `supabase.co` back.
+- **The hub keeps no copy**, because "Fed 2h ago" from this morning would be
+  wrong. It names what it could not check instead (`missingLine`).
+- **Workout Plan and the hub use the shared `sessionState`**: "no session" with
+  no signal is not signed out, and a read sent as a stranger comes back empty.
+- Sport Watch keeps its own older cache (`lib/eventsCache.ts`), same idea.
+
 **Marvel Watch's Out Now list is dismissible, and the dismissal is
 device-scoped.** `marvel_watched` is one row per (device, title) behind
 `marvel_set_watched` / `marvel_list_watched`, same token-hash definer pattern
@@ -221,8 +245,8 @@ server, and CI runs it on every pull request:
   signed-out included. An insert that turns out to be there already counts as
   saved.
 - **Old rows say how old they are.** This app's service worker does not cache
-  Supabase replies like the others do: it answered slow reads with old rows
-  that looked current. The snapshot carries its read time, and the screen
+  Supabase replies: it answered slow reads with old rows that looked
+  current. The snapshot carries its read time, and the screen
   gives it whenever a read is slow or fails.
 - **A sync must not remount the view**; it closed open forms mid-entry.
 - After a failed token renewal supabase-js waits up to a minute before the
@@ -687,7 +711,9 @@ exactly what a naive lean-protein filter would surface first.
   deploy never typechecks, so this is the only thing that does. Run it too
   when you touch `supabase/functions/**`. Its `baby-offline` job runs
   `npm run test:baby-offline` (about 40 seconds): run it when you touch Baby
-  Logger's loading, sign-in, queue or service worker.
+  Logger's loading, sign-in, queue or service worker. Its `failed-loads` job
+  runs `npm run test:failed-loads` (about a minute, or name one app): run it
+  when you touch how any other app loads its data.
 - **Every schema change ships with its rollback** (foundation audit EC-09):
   a `.down.sql` next to the change that restores the state before it, and a
   throwaway-Postgres test that applies the change, rolls it back and applies

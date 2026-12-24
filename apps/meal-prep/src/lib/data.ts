@@ -21,14 +21,17 @@ interface DbRecipeRow {
   freezer: unknown;
 }
 
-export async function fetchRecipes(): Promise<Recipe[]> {
+// Every read returns null when it failed, never an empty list: "0 recipes" and
+// an empty shopping list are things to say only when the server said them.
+
+export async function fetchRecipes(): Promise<Recipe[] | null> {
   const client = sb();
-  if (!client) return [];
+  if (!client) return null;
   const { data, error } = await client
     .from('mealprep_recipes')
     .select('id, name, emoji, meal_type, serves, ingredients, steps, total_minutes, scalable, tags, notes, freezer')
     .order('name');
-  if (error || !data) return [];
+  if (error || !data) return null;
   return (data as DbRecipeRow[]).map(r => ({
     id: r.id,
     name: r.name,
@@ -46,30 +49,38 @@ export async function fetchRecipes(): Promise<Recipe[]> {
 }
 
 /** What is on the cook list, oldest first, with the serving size chosen. */
-export async function fetchCookList(): Promise<CookEntry[]> {
+async function fetchCookList(): Promise<CookEntry[] | null> {
   const client = sb();
-  if (!client) return [];
+  if (!client) return null;
   const { data, error } = await client
     .from('mealprep_cook_list')
     .select('recipe_id, servings')
     .order('added_at');
-  if (error || !data) return [];
+  if (error || !data) return null;
   return data.map(r => ({ recipeId: r.recipe_id as string, servings: r.servings as number | null }));
 }
 
-export async function fetchTicks(): Promise<ShoppingRow[]> {
+async function fetchTicks(): Promise<ShoppingRow[] | null> {
   const client = sb();
-  if (!client) return [];
+  if (!client) return null;
   const { data, error } = await client
     .from('mealprep_ticks')
     .select('item_key, label, checked, custom');
-  if (error || !data) return [];
+  if (error || !data) return null;
   return data.map(r => ({
     itemKey: r.item_key as string,
     label: r.label as string,
     checked: r.checked as boolean,
     custom: r.custom as boolean,
   }));
+}
+
+export interface SharedList { cook: CookEntry[]; ticks: ShoppingRow[] }
+
+/** The cook list and its ticks belong together: both, or neither. */
+export async function fetchList(): Promise<SharedList | null> {
+  const [cook, ticks] = await Promise.all([fetchCookList(), fetchTicks()]);
+  return cook && ticks ? { cook, ticks } : null;
 }
 
 export async function cookAdd(recipeId: string, servings: number | null): Promise<boolean> {

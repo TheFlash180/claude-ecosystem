@@ -1,4 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { dropWorkerReplies } from './lastGood';
 
 /**
  * Shared Supabase client for all ecosystem apps.
@@ -29,6 +30,7 @@ export function getSupabase(): SupabaseClient {
   }
 
   client = createClient(url, anonKey);
+  dropWorkerReplies();
   return client;
 }
 

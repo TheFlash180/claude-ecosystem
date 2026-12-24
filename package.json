@@ -12,6 +12,7 @@
     "build": "node tooling/build-all.mjs",
     "test": "npm run test --workspaces --if-present",
     "test:baby-offline": "node tooling/test-baby-offline.mjs",
+    "test:failed-loads": "node tooling/test-failed-loads.mjs",
     "new-app": "node tooling/new-app.mjs",
     "check:functions": "npx -y deno@2.9.6 check --quiet --no-lock --node-modules-dir=none apps/*/supabase/functions/*/index.ts"
   },

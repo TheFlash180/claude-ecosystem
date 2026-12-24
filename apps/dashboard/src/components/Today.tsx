@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRetry } from '@ecosystem/shared';
 import {
   Baby, Clapperboard, ChefHat, Dumbbell, Tag, Trophy, type LucideIcon,
 } from 'lucide-react';
-import { buildToday, type TodayCard } from '../lib/today';
-import { fetchToday } from '../lib/todayData';
+import { buildToday, missingLine } from '../lib/today';
+import { EMPTY, fetchToday, type TodayRead } from '../lib/todayData';
 import { metaFor } from '../lib/appMeta';
 
 /** Card key → icon. Deliberately keyed on the card rather than reused from the
@@ -19,20 +20,34 @@ const ICONS: Record<string, LucideIcon> = {
 };
 
 export function Today() {
-  const [cards, setCards] = useState<TodayCard[] | null>(null);
+  const [read, setRead] = useState<TodayRead | null>(null);
+  const [slow, setSlow] = useState(false);
+  const last = useRef(EMPTY);
+  const busy = useRef(false);
 
-  useEffect(() => {
-    let live = true;
-    void fetchToday()
-      .then(input => { if (live) setCards(buildToday(input)); })
-      .catch(() => { if (live) setCards([]); });
-    return () => { live = false; };
+  const load = useCallback(async () => {
+    if (busy.current) return;
+    busy.current = true;
+    const next = await fetchToday(last.current);
+    busy.current = false;
+    last.current = next.input;
+    setRead(next);
   }, []);
 
-  // Nothing at all to say, or still loading: render nothing rather than a row
-  // of skeletons. The tiles below are the point of the page either way, and a
-  // placeholder that resolves to nothing is worse than no placeholder.
-  if (!cards || cards.length === 0) return null;
+  useEffect(() => {
+    void load();
+    const t = setTimeout(() => setSlow(true), 3000);
+    return () => clearTimeout(t);
+  }, [load]);
+  useRetry(!!read?.failed.length, () => void load());
+
+  const cards = read ? buildToday(read.input) : [];
+  const line = read ? missingLine(read.failed, cards.length) : slow ? 'Still checking today…' : null;
+
+  // Nothing at all to say: render nothing rather than a row of skeletons. The
+  // tiles below are the point of the page either way. But a hub that could not
+  // ask says so, because that is not a quiet day.
+  if (cards.length === 0 && !line) return null;
 
   return (
     <>
@@ -60,11 +75,13 @@ export function Today() {
           );
         })}
       </div>
+      {line && <p className="today-missing" role="status">{line}</p>}
     </>
   );
 }
 
 export const TODAY_CSS = `
+.today-missing { margin: 8px 2px 4px; font-size: 0.82rem; color: var(--text-dim); }
 .today {
   display: grid; gap: 12px; margin-bottom: 4px;
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));

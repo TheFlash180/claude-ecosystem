@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from './lib/supabase';
+import { forgetPersonal } from '@ecosystem/shared';
 import {
   discardRejected, flushQueue, queueLength, QUEUE_EVENT, rejectedOps, retryRejected,
 } from './lib/eventQueue';
@@ -213,6 +214,7 @@ export default function App() {
     clearHousehold();
     dropStoredSnapshot(true);
     void clearCachedReplies();
+    void forgetPersonal();
   }
 
   useEffect(() => {

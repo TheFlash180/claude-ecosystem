@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   babyCard, buildToday, cookCard, daysBetween, elapsedText, formatRand, marvelCard, priceCard,
-  relativeDay, sportCard, trainingCard, type TodayInput,
-} from '../today';
+  relativeDay, sportCard, trainingCard, type TodayInput, missingLine } from '../today';
 
 const TODAY = '2026-09-09'; // a Wednesday
 
@@ -257,5 +256,19 @@ describe('buildToday', () => {
       cook: [{ name: 'Beef stew', emoji: null }],
     }, TODAY);
     expect(cards.map(c => c.key)).toEqual(['sport', 'training', 'cook']);
+  });
+});
+
+describe('missingLine', () => {
+  it('says nothing when everything was read', () => {
+    expect(missingLine([], 0)).toBeNull();
+  });
+  it('names what could not be checked', () => {
+    expect(missingLine(['prices'], 0)).toBe("Couldn't check prices. Still trying.");
+    expect(missingLine(['fixtures', 'prices', 'releases'], 2))
+      .toBe("Couldn't check fixtures, prices or releases. Still trying.");
+  });
+  it('does not pass a dead server off as a quiet day', () => {
+    expect(missingLine(['a', 'b', 'c', 'd'], 0)).toContain("Can't reach the server");
   });
 });

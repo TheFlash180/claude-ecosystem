@@ -1,16 +1,26 @@
 // Reads via public-read selects; writes via definer RPCs.
+//
+// Every read throws when it failed. The two groups below turn that into null,
+// so "could not be read" never looks like "nothing logged".
+import { sessionState, storedUserId } from '@ecosystem/shared';
 import { sb } from './supabase';
 import type { Benchmark, BodyweightEntry, Exercise, Profile, Program, Routine, RunEntry } from './config';
 
-export async function fetchProfile(): Promise<Profile | null> {
+function connected() {
   const client = sb();
-  if (!client) return null;
+  if (!client) throw new Error('not connected');
+  return client;
+}
+
+async function fetchProfile(): Promise<Profile | null> {
+  const client = connected();
   const { data, error } = await client
     .from('workout_profile')
     .select('dob, height_cm, sex, goal, target_weight_kg, activity_factor, program_id, program_started_on')
     .eq('id', 1)
     .maybeSingle();
-  if (error || !data) return null;
+  if (error) throw error;
+  if (!data) return null; // no profile yet
   return {
     dob: data.dob,
     heightCm: data.height_cm,
@@ -23,10 +33,9 @@ export async function fetchProfile(): Promise<Profile | null> {
   };
 }
 
-export async function fetchPrograms(): Promise<Program[]> {
-  const client = sb();
-  if (!client) return [];
-  const { data } = await client
+async function fetchPrograms(): Promise<Program[]> {
+  const client = connected();
+  const { data, error } = await client
     .from('workout_programs')
     .select(
       'id, title, subtitle, summary, weeks, sort_order,' +
@@ -34,7 +43,8 @@ export async function fetchPrograms(): Promise<Program[]> {
       'workout_program_phases(from_week, to_week, title, guidance)',
     )
     .order('sort_order');
-  return (data ?? []).map((p: any) => ({
+  if (error) throw error;
+  return data.map((p: any) => ({
     id: p.id,
     title: p.title,
     subtitle: p.subtitle ?? '',
@@ -59,31 +69,27 @@ export async function fetchPrograms(): Promise<Program[]> {
   }));
 }
 
-export async function fetchExercises(): Promise<Map<string, Exercise>> {
-  const client = sb();
-  const map = new Map<string, Exercise>();
-  if (!client) return map;
-  const { data } = await client
+async function fetchExercises(): Promise<Exercise[]> {
+  const client = connected();
+  const { data, error } = await client
     .from('workout_exercises')
     .select('id, name, muscle, equipment, setting, image_url, instructions')
     .order('sort_order');
-  for (const r of data ?? []) {
-    map.set(r.id, {
-      id: r.id, name: r.name, muscle: r.muscle, equipment: r.equipment,
-      setting: r.setting, imageUrl: r.image_url, instructions: r.instructions,
-    });
-  }
-  return map;
+  if (error) throw error;
+  return data.map(r => ({
+    id: r.id, name: r.name, muscle: r.muscle, equipment: r.equipment,
+    setting: r.setting, imageUrl: r.image_url, instructions: r.instructions,
+  }));
 }
 
-export async function fetchRoutines(): Promise<Routine[]> {
-  const client = sb();
-  if (!client) return [];
-  const { data } = await client
+async function fetchRoutines(): Promise<Routine[]> {
+  const client = connected();
+  const { data, error } = await client
     .from('workout_routines')
     .select('id, title, kind, subtitle, summary, est_minutes, sort_order, program_id, scored, workout_routine_exercises(exercise_id, sort_order, target_sets, target_reps, note)')
     .order('sort_order');
-  return (data ?? []).map((r: any) => ({
+  if (error) throw error;
+  return data.map((r: any) => ({
     id: r.id, title: r.title, kind: r.kind, subtitle: r.subtitle,
     summary: r.summary ?? '', estMinutes: r.est_minutes,
     programId: r.program_id ?? null,
@@ -94,37 +100,72 @@ export async function fetchRoutines(): Promise<Routine[]> {
   }));
 }
 
-export async function fetchBodyweights(): Promise<BodyweightEntry[]> {
-  const client = sb();
-  if (!client) return [];
-  const { data } = await client
+async function fetchBodyweights(): Promise<BodyweightEntry[]> {
+  const client = connected();
+  const { data, error } = await client
     .from('workout_bodyweight')
     .select('log_date, weight_kg')
     .order('log_date');
-  return (data ?? []).map(r => ({ date: r.log_date, weightKg: r.weight_kg }));
+  if (error) throw error;
+  return data.map(r => ({ date: r.log_date, weightKg: r.weight_kg }));
 }
 
-export async function fetchRuns(): Promise<RunEntry[]> {
-  const client = sb();
-  if (!client) return [];
-  const { data } = await client
+async function fetchRuns(): Promise<RunEntry[]> {
+  const client = connected();
+  const { data, error } = await client
     .from('workout_runs')
     .select('run_date, seconds, location, note')
     .order('run_date', { ascending: false });
-  return (data ?? []).map(r => ({ date: r.run_date, seconds: r.seconds, location: r.location, note: r.note }));
+  if (error) throw error;
+  return data.map(r => ({ date: r.run_date, seconds: r.seconds, location: r.location, note: r.note }));
 }
 
-export async function fetchBenchmarks(): Promise<Benchmark[]> {
-  const client = sb();
-  if (!client) return [];
-  const { data } = await client
+async function fetchBenchmarks(): Promise<Benchmark[]> {
+  const client = connected();
+  const { data, error } = await client
     .from('workout_benchmarks')
     .select('routine_id, log_date, rounds, extra_reps, note')
     .order('log_date', { ascending: false });
-  return (data ?? []).map(r => ({
+  if (error) throw error;
+  return data.map(r => ({
     routineId: r.routine_id, date: r.log_date,
     rounds: r.rounds, extraReps: r.extra_reps, note: r.note ?? '',
   }));
+}
+
+/** The library, the same for everyone. All of it or null: a plan whose
+ *  exercises are missing is not a plan. */
+export interface Library { exercises: Exercise[]; routines: Routine[]; programs: Program[] }
+export async function fetchLibrary(): Promise<Library | null> {
+  try {
+    const [exercises, routines, programs] = await Promise.all([
+      fetchExercises(), fetchRoutines(), fetchPrograms(),
+    ]);
+    return { exercises, routines, programs };
+  } catch {
+    return null;
+  }
+}
+
+/** What this household has logged, or null when it could not be read. Without
+ *  a live session the reads are not sent: the database would answer them as a
+ *  stranger's, with nothing, and that would read as an empty log. */
+export interface Personal {
+  profile: Profile | null;
+  weights: BodyweightEntry[];
+  runs: RunEntry[];
+  benchmarks: Benchmark[];
+}
+export async function fetchPersonal(): Promise<Personal | null> {
+  try {
+    if ((await sessionState(connected())).kind !== 'in') return null;
+    const [profile, weights, runs, benchmarks] = await Promise.all([
+      fetchProfile(), fetchBodyweights(), fetchRuns(), fetchBenchmarks(),
+    ]);
+    return { profile, weights, runs, benchmarks };
+  } catch {
+    return null;
+  }
 }
 
 // ---- sign-in ----
@@ -132,12 +173,13 @@ export async function fetchBenchmarks(): Promise<Benchmark[]> {
 // household member (packages/shared/supabase/household_access.sql). All apps share one origin and one
 // client, so a phone signed in to Baby Logger is already signed in here.
 
-/** Whether this device has a session; calls back on every change (sign-in, sign-out, refresh). */
-export function watchSignedIn(onChange: (signedIn: boolean) => void): () => void {
+/** Who this device is signed in as (null: nobody); calls back on every change. A token that ran out with no
+ *  signal to renew it still counts as signed in: it is, and the login form could not work there anyway. */
+export function watchUser(onChange: (userId: string | null) => void): () => void {
   const client = sb();
-  if (!client) { onChange(false); return () => {}; }
-  void client.auth.getSession().then(({ data }) => onChange(!!data.session));
-  const { data } = client.auth.onAuthStateChange((_event, session) => onChange(!!session));
+  if (!client) { onChange(null); return () => {}; }
+  onChange(storedUserId());
+  const { data } = client.auth.onAuthStateChange((_event, session) => onChange(session?.user.id ?? storedUserId()));
   return () => data.subscription.unsubscribe();
 }
 
