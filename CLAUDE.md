@@ -659,6 +659,8 @@ anything you want to *read*; never anything you want to *assert*.
 lives in Supabase Vault as `<app>_vapid_private_key`, read by a
 `get_<app>_vapid_private_key()` function granted to `service_role` only. Never
 reuse another app's keypair.
+The contact given to `setVapidDetails` is the site's address, not an email:
+this repo is public. It must be `https:` or `mailto:`, or pushes are refused.
 
 **Notification badges** (`public/badge-96.png`) must be a **solid white
 silhouette on transparency**. Android discards colour and keeps only the alpha

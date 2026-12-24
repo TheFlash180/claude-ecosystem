@@ -21,7 +21,7 @@ async function ensureVapid(sb: SupabaseClient): Promise<boolean> {
     if (error || !data) return false;
     key = data as string;
   }
-  webpush.setVapidDetails("mailto:rickust18@gmail.com", VAPID_PUBLIC, key);
+  webpush.setVapidDetails("https://theflash180.github.io/claude-ecosystem/", VAPID_PUBLIC, key);
   vapidReady = true;
   return true;
 }
