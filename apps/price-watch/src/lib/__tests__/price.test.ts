@@ -492,6 +492,12 @@ describe('alertFor', () => {
     expect(alertFor({ ...base, previous: 20000, current: 19950 })).toBeNull();
   });
 
+  it('hears about a real special on something cheap', () => {
+    expect(alertFor({ ...base, previous: 69, current: 55 })).toBe('drop');
+    expect(alertFor({ ...base, previous: 69, current: 64 })).toBeNull();
+    expect(alertFor({ ...base, previous: 25, current: 21 })).toBeNull();
+  });
+
   it('fires when a target is crossed', () => {
     expect(alertFor({ ...base, previous: 1000, current: 900, targetPrice: 950 })).toBe('target');
   });
@@ -578,9 +584,9 @@ describe('the notifier decides alerts the same way the app does', () => {
   });
 
   const notifierAlertFor = new Function(
-    'MIN_DROP_PCT', 'MIN_DROP_RAND',
+    'MIN_DROP_PCT', 'MIN_DROP_RAND', 'CHEAP_DROP_PCT', 'CHEAP_DROP_RAND',
     `${body!.replace(/: AlertInput/g, '').replace(/: AlertKind/g, '')}; return alertFor;`,
-  )(3, 20) as typeof alertFor;
+  )(3, 20, 10, 5) as typeof alertFor;
 
   const cases: { name: string; input: Parameters<typeof alertFor>[0] }[] = [
     { name: 'target crossed', input: { previous: 800, current: 600, targetPrice: 700, wasInStock: true, inStock: true } },
@@ -590,6 +596,8 @@ describe('the notifier decides alerts the same way the app does', () => {
     { name: 'rise under target', input: { previous: 500, current: 550, targetPrice: 700, wasInStock: true, inStock: true } },
     { name: 'plain drop, no target', input: { previous: 1000, current: 900, targetPrice: null, wasInStock: true, inStock: true } },
     { name: 'noise drop, no target', input: { previous: 7000, current: 6997, targetPrice: null, wasInStock: true, inStock: true } },
+    { name: 'wipes on special', input: { previous: 69, current: 55, targetPrice: null, wasInStock: true, inStock: true } },
+    { name: 'wipes down a little', input: { previous: 69, current: 64, targetPrice: null, wasInStock: true, inStock: true } },
     { name: 'restock', input: { previous: 900, current: 900, targetPrice: null, wasInStock: false, inStock: true } },
     { name: 'out of stock', input: { previous: 1000, current: 900, targetPrice: null, wasInStock: true, inStock: false } },
     { name: 'zeroed price', input: { previous: 1000, current: 0, targetPrice: 500, wasInStock: true, inStock: true } },

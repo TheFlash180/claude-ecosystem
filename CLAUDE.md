@@ -199,6 +199,16 @@ counted shop. The rules that make it trustworthy, all deliberate:
   labelled "PnP online": its store finder returns nothing, so a specific
   branch cannot be chosen. Checkers renders search in the browser, so it
   never produces suggestions; a pasted Checkers link still works.
+- **Nappies, wipes and formula show a unit price** (December 2026):
+  `sync-pricewatch/pack.ts` reads the pack out of the title, and the app and
+  the sync both load it. **A title that reads two ways gives null**, and no
+  unit price shows; so does a "from" price. Its tests are real titles from
+  the shops: add the title when one is misread. For these packs the matcher
+  asks about a pair only when brand, size, count and range agree
+  (`packScore`), and it searches with the size in the query. The add sheet's
+  "For the baby" buttons search Takealot only, cheapest per unit first.
+- **A drop alerts at 3% and R20, or 10% and R5**, so a special on a R69 pack
+  of wipes is heard. `alertFor` in `price.ts` and the notifier stay in step.
 - Links are device-scoped through the track (`pricewatch_list_links`,
   `pricewatch_decide_link`, `pricewatch_add_link`); the table itself has no
   policy and is granted to `service_role` only. `pricewatch_products.watched`

@@ -8,6 +8,8 @@
 // every request with a Cloudflare 403 and Woolworths has no readable product
 // page, so they are not here at all rather than here and failing.
 
+import { decodeEntities as decode, fold, packQuery, packScore } from "./pack.ts";
+
 export type Shop = "takealot" | "babycity" | "checkers" | "pnp";
 
 export const SHOP_LABEL: Record<Shop, string> = {
@@ -123,10 +125,6 @@ function num(v: unknown): number | null {
   }
   return null;
 }
-
-const decode = (s: string) => s
-  .replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#0?39;|&#x27;|&apos;/g, "'")
-  .replace(/&#x20;|&nbsp;|&#160;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
 
 interface LdProduct {
   name: string | null; price: number | null; availability: string | null;
@@ -283,7 +281,7 @@ export function parseBabyCitySearch(html: string): Candidate[] {
     const src = m[0].match(/\ssrc="([^"]+)"/)?.[1] ?? null;
     out.set(link.externalId, {
       ...link,
-      title: decode(m[2]).trim() || titleFromSlug(link.externalId),
+      title: decode(m[2]).replace(/[\s/]+$/, "").trim() || titleFromSlug(link.externalId),
       imageUrl: src ? decode(src) : null,
     });
   }
@@ -346,9 +344,7 @@ const STOP = new Set([
 /** Lower-case words a title is made of. Units are glued to their numbers
  *  ("256 GB" → "256gb") so a size cannot match a different size. */
 export function words(title: string): string[] {
-  return title
-    .toLowerCase()
-    .replace(/[®™©]/g, "")
+  return fold(title)
     .replace(/(\d)\s+(gb|tb|mb|ml|l|g|kg|mm|cm|m|w|mah|pcs|pc|pack|s)\b/g, "$1$2")
     .split(/[^a-z0-9]+/)
     // A lone digit is kept: "size 3" and "size 4" differ by exactly that.
@@ -366,6 +362,8 @@ export function headOf(title: string): string {
  *  and the start of the title, before the marketing that Takealot titles
  *  carry after a pipe or dash. */
 export function searchQuery(title: string, brand: string | null): string {
+  const pack = packQuery(title, brand);
+  if (pack) return pack;
   const ws = words(headOf(title)).slice(0, 6);
   const b = brand ? words(brand) : [];
   const all = [...b, ...ws.filter(w => !b.includes(w))];
@@ -382,6 +380,10 @@ export function searchQuery(title: string, brand: string | null): string {
  *  title. "Chelino Polo Travel System" and "Chelino Zippy Travel Stroller"
  *  share a brand and a word, and are different prams. */
 export function titleScore(a: string, b: string, brand: string | null): number {
+  // Nappies, wipes and formula: size and count decide, and sit in the part
+  // of the title headOf() throws away.
+  const pack = packScore(a, b, brand);
+  if (pack !== null) return pack;
   const A = new Set(words(headOf(a)));
   const B = new Set(words(headOf(b)));
   if (A.size === 0 || B.size === 0) return 0;

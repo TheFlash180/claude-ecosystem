@@ -22,6 +22,9 @@ const VAPID_PUBLIC = "BF_60p2HomjlU_xRcc8PvJv2_OetD7RRwNGUotulZ3iHQDKOTSIerxPr1v
 /** Mirrors MIN_DROP_PCT / MIN_DROP_RAND in src/lib/price.ts. */
 const MIN_DROP_PCT = 3;
 const MIN_DROP_RAND = 20;
+/** Or this much, which only ever matters under R200. */
+const CHEAP_DROP_PCT = 10;
+const CHEAP_DROP_RAND = 5;
 /** A cap per device per run, so a bulk repricing cannot flood a phone. */
 const MAX_PER_DEVICE = 6;
 
@@ -69,6 +72,8 @@ function alertFor(i: AlertInput): AlertKind {
     const pct = i.previous === 0 ? 0 : ((i.current - i.previous) / i.previous) * 100;
     const delta = i.current - i.previous;
     if (Math.abs(pct) >= MIN_DROP_PCT && Math.abs(delta) >= MIN_DROP_RAND) return "drop";
+    // R20 is most of a pack of wipes: a big cut on a cheap thing counts too.
+    if (Math.abs(pct) >= CHEAP_DROP_PCT && Math.abs(delta) >= CHEAP_DROP_RAND) return "drop";
   }
   return null;
 }

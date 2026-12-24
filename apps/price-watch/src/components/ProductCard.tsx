@@ -9,6 +9,7 @@ import {
   assess, formatRand, lastChange, latest, shortDate, stats, targetContext,
   targetSuggestions, type TargetSuggestion,
 } from '../lib/price';
+import { unitFor } from '../lib/units';
 import { Sparkline } from './Sparkline';
 
 const VERDICT_COLOR: Record<string, string> = {
@@ -21,6 +22,9 @@ const VERDICT_COLOR: Record<string, string> = {
 
 interface Props {
   item: TrackedProduct;
+  /** How its unit price stands against the same size of nappy (and so on)
+   *  also tracked, when there is one to compare with. */
+  standing?: { cheapest: boolean; of: number };
   onSetTarget: (trackId: string, target: number | null) => void;
   onRemove: (trackId: string) => void;
   onOpenHistory: (trackId: string) => void;
@@ -30,7 +34,7 @@ interface Props {
   onAddLink: (trackId: string, url: string) => Promise<boolean>;
 }
 
-export function ProductCard({ item, onSetTarget, onRemove, onOpenHistory, onDecide, onAddLink }: Props) {
+export function ProductCard({ item, standing, onSetTarget, onRemove, onOpenHistory, onDecide, onAddLink }: Props) {
   const { product, track } = item;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(track.targetPrice === null ? '' : String(track.targetPrice));
@@ -52,6 +56,7 @@ export function ProductCard({ item, onSetTarget, onRemove, onOpenHistory, onDeci
   const a = assess(history);
   const move = lastChange(history);
   const now = latest(history);
+  const unit = unitFor(product.title, st.current, product.hasVariants);
   const verdictColor = VERDICT_COLOR[a.verdict] ?? P.sub;
 
   const suggestions = targetSuggestions(st);
@@ -155,7 +160,22 @@ export function ProductCard({ item, onSetTarget, onRemove, onOpenHistory, onDeci
             )}
           </div>
 
+          {unit && (
+            <div style={{ marginTop: 3, fontSize: 12.5, color: P.sub, fontFamily: P.body }}>
+              <strong style={{ color: P.text }}>{unit.text}</strong> · {unit.contents}
+            </div>
+          )}
+
           <div style={{ marginTop: 4, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            {standing?.cheapest && unit && (
+              <span style={{
+                fontSize: 11, fontWeight: 600, fontFamily: P.body, color: P.green,
+                border: `1px solid ${P.green}44`, background: `${P.green}18`,
+                borderRadius: 999, padding: '2px 8px',
+              }}>
+                Cheapest {unit.pack.kind === 'formula' ? 'by weight' : `per ${unit.pack.kind}`} of your {standing.of}
+              </span>
+            )}
             <span style={{
               fontSize: 11, fontWeight: 600, fontFamily: P.body, color: verdictColor,
               border: `1px solid ${verdictColor}44`, background: `${verdictColor}18`,

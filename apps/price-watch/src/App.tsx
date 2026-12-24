@@ -8,6 +8,7 @@ import {
   addShopLink, decideLink, fetchSources, fetchTracked, registerPush, setTarget, trackProduct, untrack,
   type SearchHit,
 } from './lib/store';
+import { standing } from './lib/units';
 import { AddSheet } from './components/AddSheet';
 import { HistorySheet } from './components/HistorySheet';
 import { ProductCard } from './components/ProductCard';
@@ -92,6 +93,8 @@ export default function App() {
     };
     return [...items].sort((a, b) => rank(a) - rank(b));
   }, [items]);
+
+  const standings = useMemo(() => standing(items), [items]);
 
   const savings = useMemo(() => {
     // What the tracked basket costs now versus what it typically costs. Only
@@ -264,6 +267,7 @@ export default function App() {
               <ProductCard
                 key={item.track.id}
                 item={item}
+                standing={standings.get(item.track.id)}
                 onSetTarget={(id, t) => void onSetTarget(id, t)}
                 onRemove={id => void onRemove(id)}
                 onOpenHistory={openHistory}
