@@ -210,6 +210,8 @@ export default function Settings({ baby, onBabyUpdate, onBack, onSignOut }: Prop
           <div style={styles.info}>
             A notification on this phone when it has been this long since the start of the last feed,
             once per feed. Logging the next feed sets it again. Each phone chooses its own.
+            On Android it has a Fed button, so you can log from the notification. If nothing at all has
+            been logged by midday, you get one reminder that day.
           </div>
           <div role="group" aria-label="Feed reminder gap" style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 6, marginTop: 10 }}>
             {([null, ...GAPS] as (number | null)[]).map((g) => {

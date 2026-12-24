@@ -304,6 +304,25 @@ colour and "feed due" pushes**:
   `baby_vapid_private_key`. Those three RPCs add authenticated-executable
   definer lints to the advisor count; that is expected.
 
+**One-tap feeds** (24 December 2026) exist because night feeds went unlogged:
+the person feeding is half asleep and the other one is not awake to ask.
+
+- **The "Fed now" buttons** (`QuickFeed.tsx`, rules in `lib/quickFeed.ts`) log
+  a feed at that minute through the offline queue, with Undo. The other side
+  from last time is the big one. Past 8 hours without a feed the app does not
+  know the side, so both are offered alike rather than one guessed. The
+  buttons rest for 4 seconds after a tap, because the side swaps and a double
+  tap would log both. A running timer replaces them.
+- **The feed-due push carries the same buttons** (`feedActions` in `due.ts`; a
+  test holds the two together). Android only: iPhones show no buttons on web
+  notifications. The service worker has no sign-in, so `push-sw.js` only
+  writes the tap down in a cache with its time and row id, and the app saves
+  it when it opens. Never put it in the URL: a reload would log it again.
+- **"Nothing logged today"** goes at most once a day, 12:00 to 18:00 SAST, to
+  phones that have reminders on, and stops after a week of nothing
+  (`nudgeDue`; `baby_push_subs.last_nudge_on`, `supabase/nudge.sql`). Its
+  wording must never read as blame.
+
 ### What the apps are, where the name misleads
 
 Most are what they sound like. Two are not:
