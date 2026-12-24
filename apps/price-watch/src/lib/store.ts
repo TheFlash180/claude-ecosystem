@@ -136,36 +136,39 @@ function linkProduct(r: LinkRow): Product {
 /** One round trip for the tracks, one for their links to other shops, and
  *  one (paged) for every product's history. Fetching per card would be a
  *  request per product on every open. */
-export async function fetchTracked(): Promise<TrackedProduct[]> {
+export async function fetchTracked(): Promise<TrackedProduct[] | null> {
   const client = sb();
-  if (!client) return [];
+  if (!client) return null;
 
   const token = getDeviceToken();
   const [trackRes, linkRes] = await Promise.all([
     client.rpc('pricewatch_list_tracks', { p_token: token }),
     client.rpc('pricewatch_list_links', { p_token: token }),
   ]);
-  if (trackRes.error || !trackRes.data) return [];
+  // null: could not be read. Never "nothing tracked".
+  if (trackRes.error || !trackRes.data) return null;
+  // Nor a card quietly missing its cheaper shop.
+  if (linkRes.error || !linkRes.data) return null;
   const rows = trackRes.data as TrackRow[];
   if (rows.length === 0) return [];
-  // A failed links read leaves each card with its own shop only, which is
-  // what it showed before there were other shops: never a wrong comparison.
-  const links = (linkRes.error ? [] : (linkRes.data ?? [])) as LinkRow[];
+  const links = linkRes.data as LinkRow[];
 
   const productIds = [...new Set([...rows.map(r => r.product_id), ...links.map(l => l.product_id)])];
   // Paged: the API returns at most 1000 rows a request, silently, and the
   // history sheet is only true if it has every row. `id` last makes the order
   // total, so pages cannot overlap or skip.
-  const { data: priceData } = await fetchAllPages<PriceRow>((from, to) => client
+  const { data: priceData, error: priceError } = await fetchAllPages<PriceRow>((from, to) => client
     .from('pricewatch_prices')
     .select('product_id, captured_at, price, listing_price, in_stock, stock_status')
     .in('product_id', productIds)
     .order('captured_at', { ascending: true })
     .order('id', { ascending: true })
     .range(from, to));
+  // Without its history every card would read as new and untested.
+  if (priceError || !priceData) return null;
 
   const byProduct = new Map<string, PricePoint[]>();
-  for (const r of (priceData ?? []) as PriceRow[]) {
+  for (const r of priceData) {
     const list = byProduct.get(r.product_id) ?? [];
     list.push(toPoint(r));
     byProduct.set(r.product_id, list);

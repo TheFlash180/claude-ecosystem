@@ -36,13 +36,8 @@ export default defineConfig({
         // Never serve the hub shell for sub-app routes (/<base>/<app>/...) —
         // each sub-app has its own service worker and offline handling.
         navigateFallbackDenylist: [new RegExp(`^${base}[^/]+/`)],
-        runtimeCaching: [
-          {
-            urlPattern: /^https:\/\/.*\.supabase\.co\/.*/,
-            handler: 'NetworkFirst',
-            options: { cacheName: 'supabase', networkTimeoutSeconds: 5 },
-          },
-        ],
+        // No runtimeCaching of Supabase replies: a worker answers slow reads with
+        // old rows that look current, and Today would believe them.
       },
     }),
   ],

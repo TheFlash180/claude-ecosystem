@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, CSSProperties } from "react";
 import { AlertTriangle, Bell, Clapperboard, Settings, Tv, type LucideIcon } from "lucide-react";
-import { staleSources, staleMessage, type Source } from "@ecosystem/shared";
+import { LoadNotice, staleSources, staleMessage, useLoad, type Source } from "@ecosystem/shared";
 import { M, type MediaType, type Title } from "./lib/config";
 import { fetchSources, fetchTitles, groupTitles, remindersList } from "./lib/titles";
 import { listReminders, registerPush, setReminders } from "./lib/push";
@@ -14,6 +14,8 @@ import { ConfirmWatched } from "./components/ConfirmWatched";
 const AdminPage = lazy(() => import("./components/AdminPage"));
 
 const EMPTY_LEADS = new Set<number>();
+const NO_TITLES: Title[] = [];
+const NO_SOURCES: Source[] = [];
 
 function useHashRoute(): string {
   const [hash, setHash] = useState(window.location.hash);
@@ -41,15 +43,24 @@ function SectionLabel({ text }: { text: string }) {
 
 export default function App() {
   const route = useHashRoute();
-  const [titles, setTitles] = useState<Title[]>([]);
-  const [loading, setLoading] = useState(true);
+  const slate = useLoad("marvel-watch:slate", async () => {
+    const [rows, health] = await Promise.all([fetchTitles(), fetchSources()]);
+    return rows && { titles: rows, sources: health };
+  });
+  const titles = slate.data?.titles ?? NO_TITLES;
+  const sources = slate.data?.sources ?? NO_SOURCES;
+  // What this phone has ticked off. A failed read keeps the last known set;
+  // an empty one would flash every hidden title back onto the page.
+  const seen = useLoad("marvel-watch:watched", async () => {
+    const ids = await listWatched();
+    return ids && [...ids];
+  });
+  const watched = useMemo(() => new Set(seen.data ?? []), [seen.data]);
   const [filter, setFilter] = useState<"all" | MediaType>("all");
   const [reminders, setRemindersMap] = useState<Map<string, Set<number>>>(new Map());
   const [picker, setPicker] = useState<Title | null>(null);
   const [showReminders, setShowReminders] = useState(false);
   const [toast, setToast] = useState<{ msg: string; undo?: () => void } | null>(null);
-  const [sources, setSources] = useState<Source[]>([]);
-  const [watched, setWatchedSet] = useState<Set<string>>(new Set());
   const [confirming, setConfirming] = useState<Title | null>(null);
 
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -66,29 +77,17 @@ export default function App() {
 
   useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
 
-  const stale = useMemo(() => staleSources(sources), [sources]);
-
-  const loadTitles = useCallback(async () => {
-    const [rows, srcs, seen] = await Promise.all([
-      fetchTitles(), fetchSources(), listWatched(),
-    ]);
-    setTitles(rows);
-    setSources(srcs);
-    // null means the read failed. Keeping the previous set beats falling back
-    // to empty, which would flash every hidden title back onto the page.
-    if (seen) setWatchedSet(seen);
-    setLoading(false);
-  }, []);
+  // Sync times in a saved copy are old by definition; only fresh ones count.
+  const stale = useMemo(
+    () => (slate.state === "ok" ? staleSources(sources) : []), [slate.state, sources],
+  );
 
   const refreshReminders = useCallback(async () => {
     const map = await listReminders();
     if (map) setRemindersMap(map);
   }, []);
 
-  useEffect(() => {
-    void loadTitles();
-    void refreshReminders();
-  }, [loadTitles, refreshReminders]);
+  useEffect(() => { void refreshReminders(); }, [refreshReminders]);
 
   const openPicker = async (t: Title) => {
     // Ask for permission up front so the save actually lands.
@@ -116,26 +115,24 @@ export default function App() {
 
   const confirmWatched = async (t: Title) => {
     setConfirming(null);
-    const ok = await setWatched(t.id, true);
+    const ok = await seen.write(() => setWatched(t.id, true));
     if (!ok) {
       showToast("Couldn't save — check your connection and try again.");
       return;
     }
-    setWatchedSet(prev => new Set(prev).add(t.id));
+    seen.edit(ids => [...ids, t.id]);
+    void seen.reload();
     showToast(`Marked watched — ${t.title}`, () => void undoWatched(t));
   };
 
   const undoWatched = async (t: Title) => {
-    const ok = await setWatched(t.id, false);
+    const ok = await seen.write(() => setWatched(t.id, false));
     if (!ok) {
       showToast("Couldn't undo — check your connection and try again.");
       return;
     }
-    setWatchedSet(prev => {
-      const next = new Set(prev);
-      next.delete(t.id);
-      return next;
-    });
+    seen.edit(ids => ids.filter(id => id !== t.id));
+    void seen.reload();
     showToast(`Back on the list — ${t.title}`);
   };
 
@@ -205,7 +202,10 @@ export default function App() {
         {chrome}
         {toastEl}
         <Suspense fallback={<div style={{ color: M.sub, padding: 40, textAlign: "center" }}>Opening owner page…</div>}>
-          <AdminPage titles={titles} onChanged={() => void loadTitles()} onToast={showToast} />
+          <div style={{ padding: "14px 14px 0", color: M.sub }}>
+            <LoadNotice load={slate} what="the releases" color={M.gold} />
+          </div>
+          <AdminPage titles={titles} onChanged={() => void slate.reload()} onToast={showToast} />
         </Suspense>
       </div>
     );
@@ -345,7 +345,11 @@ export default function App() {
           </div>
         )}
 
-        {loading ? (
+        <LoadNotice
+          load={slate} what="the releases" color={M.gold}
+          missing="dates may have moved since" style={{ color: M.sub }}
+        />
+        {!slate.data ? slate.state !== "failed" && (
           <div style={{ color: M.sub, fontSize: 13, textAlign: "center", padding: 40 }}>
             Assembling…
           </div>

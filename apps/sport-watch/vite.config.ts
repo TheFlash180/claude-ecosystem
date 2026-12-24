@@ -46,11 +46,8 @@ export default defineConfig({
               expiration: { maxEntries: 20, maxAgeSeconds: 60 * 60 * 24 * 365 },
             },
           },
-          {
-            urlPattern: /^https:\/\/.*\.supabase\.co\/.*/,
-            handler: 'NetworkFirst',
-            options: { cacheName: 'supabase', networkTimeoutSeconds: 5 },
-          },
+          // No Supabase replies: a worker answers slow reads with old rows that
+          // look current. The app keeps its own copy and says how old it is.
         ],
       },
     }),

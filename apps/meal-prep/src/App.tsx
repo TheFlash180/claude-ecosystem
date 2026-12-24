@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { LoadNotice, useLoad } from '@ecosystem/shared';
 import {
   Bell, BellOff, BookOpen, Pencil, Search, Share, ShoppingBasket, Snowflake, Sparkles,
   Trash2, X,
@@ -12,8 +13,7 @@ import {
   toggleTag, EMPTY_FILTER, type RecipeFilter,
 } from './lib/recipes';
 import {
-  addExtra, cookAdd, cookClear, cookRemove, fetchCookList, fetchRecipes,
-  fetchTicks, removeExtra, setTick,
+  addExtra, cookAdd, cookClear, cookRemove, fetchList, fetchRecipes, removeExtra, setTick,
 } from './lib/data';
 import { disablePrepReminder, enablePrepReminder, prepReminderStatus } from './lib/push';
 import { RecipeGrid } from './components/RecipeGrid';
@@ -37,10 +37,19 @@ function sastDay(now = new Date()): string {
  *  what the other already has in the trolley. */
 const SHOP_REFRESH_MS = 15_000;
 
+const NO_RECIPES: Recipe[] = [];
+const NO_COOK: CookEntry[] = [];
+const NO_TICKS: ShoppingRow[] = [];
+
 export default function App() {
-  const [recipes, setRecipes] = useState<Recipe[]>([]);
-  const [cookList, setCookList] = useState<CookEntry[]>([]);
-  const [ticks, setTicks] = useState<ShoppingRow[]>([]);
+  // The book, and the list both phones share. `write` on the list keeps a
+  // background refresh that started before a tap from landing after it and
+  // flicking the tick back.
+  const book = useLoad('meal-prep:recipes', fetchRecipes);
+  const list = useLoad('meal-prep:list', fetchList);
+  const recipes = book.data ?? NO_RECIPES;
+  const cookList = list.data?.cook ?? NO_COOK;
+  const ticks = list.data?.ticks ?? NO_TICKS;
   const [tab, setTab] = useState<Tab>('cook');
   const [filter, setFilter] = useState<RecipeFilter>(EMPTY_FILTER);
   const [open, setOpen] = useState<Recipe | null>(null);
@@ -49,43 +58,18 @@ export default function App() {
   const [servings, setServings] = useState(4);
   const [bell, setBell] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  // Writes bump this, so a background refresh that started before a tap
-  // cannot land after it and flick the tick back.
-  const writes = useRef(0);
-  const pending = useRef(0);
 
   const say = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(t => (t === msg ? null : t)), 2600);
   }, []);
 
-  const load = useCallback(async () => {
-    const [r, c, t] = await Promise.all([fetchRecipes(), fetchCookList(), fetchTicks()]);
-    setRecipes(r);
-    setCookList(c);
-    setTicks(t);
-    setLoading(false);
-  }, []);
-
   /** The shared list only — the recipes do not change while you shop. */
+  const { reload: reloadList, poll: pollList, edit: editList, write } = list;
   const refreshList = useCallback(async () => {
-    if (pending.current > 0 || document.visibilityState !== 'visible') return;
-    const before = writes.current;
-    const [c, t] = await Promise.all([fetchCookList(), fetchTicks()]);
-    if (writes.current !== before || pending.current > 0) return;
-    setCookList(c);
-    setTicks(t);
-  }, []);
+    if (document.visibilityState === 'visible') pollList();
+  }, [pollList]);
 
-  const write = async <T,>(fn: () => Promise<T>): Promise<T> => {
-    writes.current++;
-    pending.current++;
-    try { return await fn(); } finally { pending.current--; }
-  };
-
-  useEffect(() => { void load(); }, [load]);
   useEffect(() => { void prepReminderStatus().then(setBell); }, []);
 
   // Coming back to the app (unlocking the phone, switching back from
@@ -146,6 +130,11 @@ export default function App() {
     .map(c => ({ entry: c, recipe: byId.get(c.recipeId) }))
     .filter((x): x is { entry: CookEntry; recipe: Recipe } => Boolean(x.recipe));
 
+  const shopping = tab === 'shop';
+  const loading = !book.data || (shopping && !list.data);
+  const bare = (!book.data && book.state === 'failed')
+    || (shopping && !list.data && list.state === 'failed');
+
   const goTo = (t: Tab) => {
     setTab(t);
     window.scrollTo({ top: 0 });
@@ -165,31 +154,49 @@ export default function App() {
   };
 
   const toggleCook = async (r: Recipe, forServings: number) => {
+    if (!list.data) { say("The shopping list hasn't loaded yet. Try again in a moment."); return; }
     const on = cookSet.has(r.id);
+    const before = cookList.find(c => c.recipeId === r.id);
     // Optimistic: the sheet button should flip the instant it is tapped.
-    setCookList(prev => (on
-      ? prev.filter(c => c.recipeId !== r.id)
-      : [...prev, { recipeId: r.id, servings: forServings }]));
+    editList(l => ({
+      ...l,
+      cook: on
+        ? l.cook.filter(c => c.recipeId !== r.id)
+        : [...l.cook, { recipeId: r.id, servings: forServings }],
+    }));
     const ok = await write(() => (on
       ? cookRemove(r.id)
       : cookAdd(r.id, r.scalable ? forServings : null)));
-    if (!ok) say("Couldn't save that.");
-    else if (!on) say(`${r.name} is on the shopping list.`);
-    await load();
+    if (!ok) {
+      // Taken back here, not left to the reload: that may fail as well.
+      editList(l => {
+        const others = l.cook.filter(c => c.recipeId !== r.id);
+        return { ...l, cook: before ? [...others, before] : others };
+      });
+      say("Couldn't save that.");
+    } else if (!on) say(`${r.name} is on the shopping list.`);
+    await reloadList();
   };
 
   const onTick = async (key: string, label: string, checked: boolean) => {
-    setTicks(prev => {
-      const rest = prev.filter(p => p.itemKey !== key);
-      return [...rest, { itemKey: key, label, checked, custom: key.startsWith('x-') }];
-    });
-    if (!(await write(() => setTick(key, label, checked)))) say("Couldn't save that tick.");
+    const put = (value: boolean) => editList(l => ({
+      ...l,
+      ticks: [
+        ...l.ticks.filter(p => p.itemKey !== key),
+        { itemKey: key, label, checked: value, custom: key.startsWith('x-') },
+      ],
+    }));
+    put(checked);
+    if (!(await write(() => setTick(key, label, checked)))) {
+      put(!checked);
+      say("Couldn't save that tick.");
+    }
   };
 
   const onAddExtra = async (label: string) => {
     const key = await write(() => addExtra(label));
     if (!key) { say("Couldn't add that."); return; }
-    await load();
+    await reloadList();
   };
 
   /** Freezer supplies go on the list as ordinary extras, one call each. */
@@ -199,12 +206,16 @@ export default function App() {
     say(added === labels.length
       ? `Added ${added} freezer supplies to the shopping list.`
       : "Couldn't add all of them — try again.");
-    await load();
+    await reloadList();
   };
 
   const onRemoveExtra = async (key: string) => {
-    setTicks(prev => prev.filter(p => p.itemKey !== key));
-    await write(() => removeExtra(key));
+    const before = ticks.find(t => t.itemKey === key);
+    editList(l => ({ ...l, ticks: l.ticks.filter(p => p.itemKey !== key) }));
+    if (!(await write(() => removeExtra(key)))) {
+      if (before) editList(l => ({ ...l, ticks: [...l.ticks.filter(p => p.itemKey !== key), before] }));
+      say("Couldn't remove that.");
+    }
   };
 
   /** Clearing empties the list on both phones, ticks and extras included, so
@@ -214,7 +225,7 @@ export default function App() {
     if (!window.confirm(`Start a new list? This removes ${n === 1 ? 'the recipe' : `all ${n} recipes`} and every tick, on both phones.`)) return;
     if (!(await write(() => cookClear()))) { say("Couldn't clear the list."); return; }
     say('List cleared.');
-    await load();
+    await reloadList();
   };
 
   const toggleBell = async () => {
@@ -291,7 +302,8 @@ export default function App() {
             {TAB_TITLE[tab]}
           </h1>
           <p style={{ margin: '2px 0 0', fontSize: 13.5, color: K.muted }}>
-            {tab === 'cook' && <>{recipes.length} recipes{cookList.length > 0 && <> · {cookList.length} on the list</>}</>}
+            {tab === 'cook' && !book.data && (book.state === 'failed' ? "Can't reach the server" : 'Opening the book…')}
+            {tab === 'cook' && book.data && <>{recipes.length} recipes{cookList.length > 0 && <> · {cookList.length} on the list</>}</>}
             {tab === 'freezer' && 'Cook now, eat after the baby'}
             {tab === 'shop' && 'The same list on both phones'}
             {tab === 'edit' && 'Add a recipe or change one'}
@@ -320,7 +332,18 @@ export default function App() {
       <InstallHint />
 
       <main style={{ padding: '0 14px calc(96px + env(safe-area-inset-bottom))' }}>
-        {loading && <Skeleton />}
+        {/* The list needs the recipes for its ingredients, so the shopping
+            tab shows both or says why not. */}
+        {loading && !bare && <Skeleton />}
+        {(tab !== 'shop' || !book.data) && (
+          <LoadNotice load={book} what="the recipes" color={K.honey} />
+        )}
+        {tab === 'shop' && book.data && (
+          <LoadNotice
+            load={list} what="the shopping list" color={K.honey}
+            missing="ticks from the other phone since then aren't here yet"
+          />
+        )}
 
         {!loading && tab === 'cook' && (
           <>
@@ -505,7 +528,7 @@ export default function App() {
         )}
 
         {!loading && tab === 'edit' && (
-          <RecipesPage recipes={recipes} onChanged={() => void load()} onToast={say} />
+          <RecipesPage recipes={recipes} onChanged={() => { void book.reload(); void reloadList(); }} onToast={say} />
         )}
       </main>
 

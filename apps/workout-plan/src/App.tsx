@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { forgetPersonal, LoadNotice, PERSONAL, useLoad } from '@ecosystem/shared';
 import { BarChart3, CalendarRange, Dumbbell, LayoutGrid, Settings } from 'lucide-react';
 import {
   KIND_META, KIND_ORDER, W,
-  type Benchmark, type Exercise, type Profile, type Program, type Routine, type RoutineKind,
+  type Benchmark, type BodyweightEntry, type Exercise, type Profile, type Program, type Routine,
+  type RoutineKind, type RunEntry,
 } from './lib/config';
 import {
-  deleteRun, fetchBenchmarks, fetchBodyweights, fetchExercises, fetchProfile, fetchPrograms,
-  fetchRoutines, fetchRuns, logBenchmark, logBodyweight, logRun, saveProfile, setProgram, signIn, watchSignedIn,
+  deleteRun, fetchLibrary, fetchPersonal, logBenchmark, logBodyweight, logRun, saveProfile, setProgram, signIn,
+  watchUser,
 } from './lib/data';
 import { nutritionTargets, runStats, sastDay, weightTrend } from './lib/fitness';
 import { filterRoutines, EMPTY_EXERCISE_FILTER, type ExerciseFilter } from './lib/library';
@@ -24,21 +26,37 @@ import { BenchmarkSheet, BodyweightSheet, ProfileSheet, RunSheet, SignInForm, Si
 type Tab = 'workouts' | 'plan' | 'exercises' | 'progress';
 const MEAL_PREP_URL = '../meal-prep/';
 
+const NO_ROUTINES: Routine[] = [];
+const NO_PROGRAMS: Program[] = [];
+const NO_WEIGHTS: BodyweightEntry[] = [];
+const NO_RUNS: RunEntry[] = [];
+const NO_BENCHMARKS: Benchmark[] = [];
+
 export default function App() {
   const today = sastDay();
   const [tab, setTab] = useState<Tab>('workouts');
 
-  const [profile, setProfile] = useState<Profile | null>(null);
-  const [exercises, setExercises] = useState<Map<string, Exercise>>(new Map());
-  const [routines, setRoutines] = useState<Routine[]>([]);
-  const [programs, setPrograms] = useState<Program[]>([]);
-  const [benchmarks, setBenchmarks] = useState<Benchmark[]>([]);
+  // undefined until known, null when signed out. Personal data needs a signed-in household member
+  // (lib/data.ts, "sign-in").
+  const [userId, setUserId] = useState<string | null | undefined>(undefined);
+  const signedIn = !!userId;
+  const library = useLoad('workout-plan:library', fetchLibrary);
+  const me = useLoad(userId ? `${PERSONAL}workout-plan:${userId}` : null, fetchPersonal);
+
+  const exercises = useMemo(
+    () => new Map((library.data?.exercises ?? []).map(e => [e.id, e])),
+    [library.data],
+  );
+  const routines = library.data?.routines ?? NO_ROUTINES;
+  const programs = library.data?.programs ?? NO_PROGRAMS;
+  const profile = me.data?.profile ?? null;
+  const weights = me.data?.weights ?? NO_WEIGHTS;
+  const runs = me.data?.runs ?? NO_RUNS;
+  const benchmarks = me.data?.benchmarks ?? NO_BENCHMARKS;
   // Which programme the Plan tab is showing. Defaults to the running one.
   const [viewProgramId, setViewProgramId] = useState<string | null>(null);
   const [scoring, setScoring] = useState<string | null>(null);
   const [where, setWhere] = useState<'home' | 'gym'>('home');
-  const [weights, setWeights] = useState<{ date: string; weightKg: number }[]>([]);
-  const [runs, setRuns] = useState<{ date: string; seconds: number; location: string; note: string }[]>([]);
 
   const [openRoutineId, setOpenRoutineId] = useState<string | null>(null);
   const [kindFilter, setKindFilter] = useState<RoutineKind | 'all'>('all');
@@ -46,29 +64,21 @@ export default function App() {
 
   const [detail, setDetail] = useState<Exercise | null>(null);
   const [sheet, setSheet] = useState<'profile' | 'weight' | 'run' | 'signin' | null>(null);
-  // null until known. Personal data needs a signed-in household member (lib/data.ts, "sign-in").
-  const [signedIn, setSignedIn] = useState<boolean | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
 
   const showToast = (msg: string) => { setToast(msg); setTimeout(() => setToast(null), 2800); };
 
-  const load = useCallback(async () => {
-    const [p, ex, rt, bw, rn, pg, bm] = await Promise.all([
-      fetchProfile(), fetchExercises(), fetchRoutines(), fetchBodyweights(), fetchRuns(),
-      fetchPrograms(), fetchBenchmarks(),
-    ]);
-    setProfile(p); setExercises(ex); setRoutines(rt); setWeights(bw); setRuns(rn);
-    setPrograms(pg); setBenchmarks(bm);
-    setLoading(false);
-  }, []);
-
-  useEffect(() => watchSignedIn(setSignedIn), []);
-  // Load once the sign-in state is known, and again when it changes, so signing in shows the data at once.
-  useEffect(() => { if (signedIn !== null) void load(); }, [signedIn, load]);
+  useEffect(() => watchUser(setUserId), []);
+  // Signed out, here or in Baby Logger: no copy of the log stays on the phone.
+  useEffect(() => { if (userId === null) void forgetPersonal(); }, [userId]);
 
   /** Personal actions ask a signed-out device to sign in first. */
   const personal = (open: () => void) => () => { if (signedIn) open(); else setSheet('signin'); };
+  /** The profile form starts from what is saved, so it cannot open on a blank. */
+  const openProfile = () => {
+    if (me.data) setSheet('profile');
+    else showToast("Your profile hasn't loaded yet. Try again in a moment.");
+  };
 
   const currentWeight = weightTrend(weights, null).current;
   const targets = useMemo(
@@ -97,62 +107,72 @@ export default function App() {
   );
 
   const onSaveScore = async (routineId: string, date: string, rounds: number, reps: number, note: string) => {
-    const ok = await logBenchmark(routineId, date, rounds, reps, note);
+    const ok = await me.write(() => logBenchmark(routineId, date, rounds, reps, note));
     setScoring(null);
     if (!ok) { showToast('Could not save that score.'); return; }
-    setBenchmarks(await fetchBenchmarks());
+    await me.reload();
     showToast(`Logged ${reps > 0 ? `${rounds} + ${reps}` : rounds}.`);
+  };
+
+  /** Shown at once, then confirmed by reading it back. */
+  const editProfile = (fn: (p: Profile) => Profile) => {
+    me.edit(d => ({ ...d, profile: d.profile && fn(d.profile) }));
+    void me.reload();
   };
 
   const onStartProgram = async () => {
     if (!activeProgram) return;
-    const ok = await setProgram(activeProgram.id, today);
+    // One may be running that could not be read; starting would lose its date.
+    if (!me.data) { showToast("Your progress hasn't loaded yet. Try again in a moment."); return; }
+    const ok = await me.write(() => setProgram(activeProgram.id, today));
     if (!ok) { showToast('Could not start the programme.'); return; }
-    setProfile(p => (p ? { ...p, programId: activeProgram.id, programStartedOn: today } : p));
+    editProfile(p => ({ ...p, programId: activeProgram.id, programStartedOn: today }));
     showToast(`${activeProgram.title} started — week 1.`);
   };
 
   const onStopProgram = async () => {
     if (!window.confirm('Stop the programme? Your weigh-ins and runs are kept.')) return;
-    const ok = await setProgram(null, null);
+    const ok = await me.write(() => setProgram(null, null));
     if (!ok) { showToast('Could not stop the programme.'); return; }
-    setProfile(p => (p ? { ...p, programId: null, programStartedOn: null } : p));
+    editProfile(p => ({ ...p, programId: null, programStartedOn: null }));
     showToast('Programme stopped.');
   };
 
   const onSaveProfile = async (p: Profile) => {
-    const ok = await saveProfile(p);
-    if (ok) { setProfile(p); setSheet(null); showToast('Profile saved.'); }
+    const ok = await me.write(() => saveProfile(p));
+    if (ok) { editProfile(() => p); setSheet(null); showToast('Profile saved.'); }
     else showToast('Could not save profile.');
   };
 
   const onSaveWeight = async (kg: number) => {
     const prev = currentWeight;
-    const ok = await logBodyweight(today, kg);
+    const ok = await me.write(() => logBodyweight(today, kg));
     if (!ok) { showToast('Could not save weight.'); return; }
-    setWeights(prevW => {
-      const others = prevW.filter(w => w.date !== today);
-      return [...others, { date: today, weightKg: kg }].sort((a, b) => a.date.localeCompare(b.date));
-    });
+    me.edit(d => ({
+      ...d,
+      weights: [...d.weights.filter(w => w.date !== today), { date: today, weightKg: kg }]
+        .sort((a, b) => a.date.localeCompare(b.date)),
+    }));
+    void me.reload();
     setSheet(null);
     showToast(prev != null && kg < prev ? motivate('weightDown', daySeed(today)) : 'Weight logged.');
   };
 
   const onSaveRun = async (date: string, seconds: number, location: string) => {
-    const ok = await logRun(date, seconds, location, '');
+    const ok = await me.write(() => logRun(date, seconds, location, ''));
     if (!ok) { showToast('Could not save run.'); return; }
-    const fresh = await fetchRuns();
-    setRuns(fresh);
+    const fresh = await me.reload();
     setSheet(null);
     // A PB only means something once there is a previous time to beat.
-    const { latestIsPb } = runStats(fresh);
+    const { latestIsPb } = runStats(fresh?.runs ?? []);
     showToast(latestIsPb ? motivate('runPb', daySeed(date)) : 'Run logged. 🏃');
   };
 
   const onDeleteRun = async (date: string) => {
-    const ok = await deleteRun(date);
+    const ok = await me.write(() => deleteRun(date));
     if (!ok) { showToast('Could not delete that run.'); return; }
-    setRuns(prev => prev.filter(r => r.date !== date));
+    me.edit(d => ({ ...d, runs: d.runs.filter(r => r.date !== date) }));
+    void me.reload();
   };
 
   const headerLine = useMemo(() => motivate('open', daySeed(today)), [today]);
@@ -201,7 +221,7 @@ export default function App() {
             </div>
             <div style={{ fontSize: 11.5, color: W.sub, marginTop: 4 }}>{headerLine}</div>
           </div>
-          <button onClick={personal(() => setSheet('profile'))} aria-label="Profile" style={{ background: 'transparent', border: `1px solid ${W.border}`, borderRadius: 20, padding: '7px 11px', cursor: 'pointer', color: W.muted, display: 'inline-flex' }}>
+          <button onClick={personal(openProfile)} aria-label="Profile" style={{ background: 'transparent', border: `1px solid ${W.border}`, borderRadius: 20, padding: '7px 11px', cursor: 'pointer', color: W.muted, display: 'inline-flex' }}>
             <Settings size={16} />
           </button>
         </div>
@@ -209,8 +229,17 @@ export default function App() {
 
       {/* Body */}
       <div style={{ padding: '14px 14px 90px' }}>
-        {loading ? (
-          <div style={{ color: W.sub, textAlign: 'center', padding: 48 }}>Loading your workouts…</div>
+        {tab === 'progress'
+          ? <LoadNotice load={me} what="your progress" color={W.volt} />
+          : <LoadNotice load={library} what="the workouts" color={W.volt} />}
+        {/* Which programme is running, and its scores, come from the personal half. */}
+        {tab === 'plan' && signedIn && library.data && (
+          <LoadNotice load={me} what="your place in the programme" color={W.volt} />
+        )}
+        {(tab === 'progress' ? signedIn && !me.data : !library.data) || userId === undefined ? (
+          (tab === 'progress' ? me : library).state !== 'failed' && (
+            <div style={{ color: W.sub, textAlign: 'center', padding: 48 }}>Loading your workouts…</div>
+          )
         ) : tab === 'workouts' ? (
           openRoutine ? (
             <WorkoutView
@@ -280,7 +309,7 @@ export default function App() {
         ) : tab === 'exercises' ? (
           <ExerciseLibrary exercises={exerciseList} filter={exFilter} onFilter={setExFilter} onOpen={setDetail} />
         ) : (
-          signedIn === false ? (
+          !signedIn ? (
             <div style={{ background: W.surface, border: `1px solid ${W.border}`, borderRadius: 14, padding: 16 }}>
               <SignInForm onSignIn={signIn} />
             </div>

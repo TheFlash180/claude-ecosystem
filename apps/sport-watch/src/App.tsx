@@ -1,9 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, CSSProperties } from "react";
 import { AlertTriangle, Bell, CalendarDays, Settings } from "lucide-react";
-import { staleSources, staleMessage, type Source } from "@ecosystem/shared";
+import { staleSources, staleMessage, useRetry, type Source } from "@ecosystem/shared";
 import { savedAtLabel } from "./lib/eventsCache";
 import { catOf, DEFAULT_CATEGORIES, matchTitle, S, toCatMap, type Category, type CatMap, type SportEvent, type SportKey } from "./lib/config";
-import { fetchEvents, sortEvents } from "./lib/events";
+import { cachedEvents, fetchEvents, sortEvents, type RegistryData } from "./lib/events";
 import { fmtTime, getCountdown, isPast, isLive } from "./lib/time";
 import { pruneToExisting } from "./lib/reminders";
 import { loadIdSet, saveIdSet, loadLeads, saveLead } from "./lib/storage";
@@ -127,8 +127,9 @@ export default function App() {
 
   const stale = useMemo(() => staleSources(sources), [sources]);
 
-  const loadEvents = useCallback(async () => {
-    const data = await fetchEvents();
+  const showing = useRef(false);
+  const show = useCallback((data: RegistryData) => {
+    showing.current = true;
     setEvents(sortEvents(data.events));
     setCategories(data.categories);
     setCats(data.cats);
@@ -137,6 +138,20 @@ export default function App() {
     setCachedAt(data.cachedAt);
     setLoading(false);
   }, []);
+
+  const loadEvents = useCallback(async () => {
+    // A slow answer is still waited for, with the last list up meanwhile.
+    const slow = setTimeout(() => {
+      const cached = cachedEvents();
+      if (!showing.current && cached.cachedAt) show(cached);
+    }, 5000);
+    const data = await fetchEvents();
+    clearTimeout(slow);
+    // A retry that fails says nothing new.
+    setFresh(was => (was === true && !data.fromDb ? was : data.fromDb));
+    if (data.fromDb || !showing.current) show(data);
+  }, [show]);
+  useRetry(fresh === false, () => void loadEvents());
 
   useEffect(() => { void loadEvents(); }, [loadEvents]);
 
@@ -430,7 +445,7 @@ export default function App() {
               <strong style={{ color: S.text }}>Couldn't reach the fixture list.</strong>{" "}
               {cachedAt
                 ? `Showing what this phone loaded on ${savedAtLabel(cachedAt)}; times may have moved since.`
-                : "Check your connection and reopen the app."}
+                : "It keeps trying by itself."}
             </span>
           </div>
         )}
@@ -441,8 +456,9 @@ export default function App() {
           </div>
         ) : (
           <>
-            {/* Hero countdown */}
-            <HeroCard event={nextUp} cats={cats} countdown={cd} />
+            {/* Hero countdown. "No upcoming events" is not for a list that
+                could not be read. */}
+            {(fresh || events.length > 0) && <HeroCard event={nextUp} cats={cats} countdown={cd} />}
 
             {/* Upcoming events */}
             {upcoming.length > 0 && (

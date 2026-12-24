@@ -3,7 +3,7 @@
 // load stands in (lib/eventsCache.ts), with the built-in category list.
 import { sb } from './supabase';
 import { DEFAULT_CATEGORIES, toCatMap, type Category, type CatMap, type SportEvent, type SportKey } from './config';
-import { sourceFromRow, type Source, type SourceRow } from '@ecosystem/shared';
+import { sourceFromRow, withTimeout, type Source, type SourceRow } from '@ecosystem/shared';
 import { EVENTS_CACHE_KEY, decodeCache, encodeCache } from './eventsCache';
 
 interface DbEventRow {
@@ -99,7 +99,24 @@ function withCategories(rows: DbCategoryRow[]) {
   return { categories, cats: toCatMap(categories) };
 }
 
-export async function fetchEvents(): Promise<RegistryData> {
+const TIMEOUT_MS = 20_000;
+
+/** What this phone last loaded, for when the server does not answer. */
+export function cachedEvents(): RegistryData {
+  const cache = readCache();
+  return {
+    events: (cache?.events ?? []).map(fromDb),
+    ...withCategories(cache?.categories ?? []),
+    // Offline: the line saying when this list was loaded is the warning; a
+    // source banner on top of it would add nothing.
+    sources: [],
+    fromDb: false,
+    cachedAt: cache?.savedAt,
+  };
+}
+
+/** A fresh load, or null when it failed. */
+async function readEvents(): Promise<RegistryData | null> {
   const client = sb();
   if (client) {
     const [evRes, catRes, srcRes] = await Promise.all([
@@ -122,16 +139,15 @@ export async function fetchEvents(): Promise<RegistryData> {
       };
     }
   }
-  const cache = readCache();
-  return {
-    events: (cache?.events ?? []).map(fromDb),
-    ...withCategories(cache?.categories ?? []),
-    // Offline: the line saying when this list was loaded is the warning; a
-    // source banner on top of it would add nothing.
-    sources: [],
-    fromDb: false,
-    cachedAt: cache?.savedAt,
-  };
+  return null;
+}
+
+export async function fetchEvents(): Promise<RegistryData> {
+  try {
+    return await withTimeout(readEvents(), TIMEOUT_MS) ?? cachedEvents();
+  } catch {
+    return cachedEvents();
+  }
 }
 
 export function sortEvents(events: SportEvent[]): SportEvent[] {

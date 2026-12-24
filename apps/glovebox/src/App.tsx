@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState, type CSSProperties } from 'react';
+import { useState, type CSSProperties } from 'react';
+import { LoadNotice, useLoad } from '@ecosystem/shared';
 import { BellRing, Car, Pencil, Plus, UserRound } from 'lucide-react';
-import { G, type Person, type Vehicle } from './lib/config';
+import { G } from './lib/config';
 import { dueItems, fmtDate, sastDay } from './lib/due';
 import {
   deletePerson, deleteVehicle, fetchAll, registerPush, savePerson, saveVehicle,
@@ -10,9 +11,9 @@ import { VehicleForm, emptyVehicle, type VehicleDraft } from './components/Vehic
 import { PersonForm, emptyPerson, type PersonDraft } from './components/PersonForm';
 
 export default function App() {
-  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
-  const [people, setPeople] = useState<Person[]>([]);
-  const [loading, setLoading] = useState(true);
+  const load = useLoad('glovebox:all', fetchAll);
+  const vehicles = load.data?.vehicles ?? [];
+  const people = load.data?.people ?? [];
   const [vehicleDraft, setVehicleDraft] = useState<VehicleDraft | null>(null);
   const [personDraft, setPersonDraft] = useState<PersonDraft | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -22,16 +23,7 @@ export default function App() {
     setTimeout(() => setToast(null), 2600);
   };
 
-  const refresh = useCallback(async () => {
-    const data = await fetchAll();
-    if (data) {
-      setVehicles(data.vehicles);
-      setPeople(data.people);
-    }
-    setLoading(false);
-  }, []);
-
-  useEffect(() => { void refresh(); }, [refresh]);
+  const refresh = load.reload;
 
   const items = dueItems(vehicles, people, sastDay());
 
@@ -136,7 +128,10 @@ export default function App() {
       </header>
 
       <main style={{ padding: '16px 14px 44px' }}>
-        {loading ? (
+        <LoadNotice load={load} what="your vehicles and drivers" color={G.blue} />
+        {/* Without them, no "Add" either: it would invite a second copy of a
+            vehicle that is already there. */}
+        {!load.data ? load.state !== 'failed' && (
           <p style={{ color: G.sub, fontSize: 13, textAlign: 'center', padding: 40 }}>
             Opening the glovebox…
           </p>

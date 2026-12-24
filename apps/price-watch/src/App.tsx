@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { AlertTriangle, Bell, BellOff, Plus, Tag } from 'lucide-react';
+import { LoadNotice, useLoad } from '@ecosystem/shared';
 import { P, type SourceHealth, type TrackedProduct } from './lib/config';
 import { assess, formatRand, stats } from './lib/price';
 import { seriesFor } from './lib/compare';
@@ -28,10 +29,17 @@ function staleShops(sources: SourceHealth[]): string[] {
     .map(s => s.label);
 }
 
+const NO_ITEMS: TrackedProduct[] = [];
+const NO_SOURCES: SourceHealth[] = [];
+
 export default function App() {
-  const [items, setItems] = useState<TrackedProduct[]>([]);
-  const [sources, setSources] = useState<SourceHealth[]>([]);
-  const [loading, setLoading] = useState(true);
+  const tracked = useLoad('price-watch:tracked', async () => {
+    const [items, sources] = await Promise.all([fetchTracked(), fetchSources()]);
+    return items && { items, sources };
+  });
+  const items = tracked.data?.items ?? NO_ITEMS;
+  const sources = tracked.data?.sources ?? NO_SOURCES;
+  const load = tracked.reload;
   const [adding, setAdding] = useState(false);
   const [pushOn, setPushOn] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -59,15 +67,6 @@ export default function App() {
     setToast(msg);
     setTimeout(() => setToast(t => (t === msg ? null : t)), 2600);
   }, []);
-
-  const load = useCallback(async () => {
-    const [tracked, health] = await Promise.all([fetchTracked(), fetchSources()]);
-    setItems(tracked);
-    setSources(health);
-    setLoading(false);
-  }, []);
-
-  useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
@@ -142,8 +141,9 @@ export default function App() {
   const onRemove = async (trackId: string) => {
     const ok = await untrack(trackId);
     if (!ok) { say('Could not stop tracking'); return; }
-    setItems(prev => prev.filter(i => i.track.id !== trackId));
+    tracked.edit(d => ({ ...d, items: d.items.filter(i => i.track.id !== trackId) }));
     say('Stopped tracking');
+    await load();
   };
 
   const onPush = async () => {
@@ -190,7 +190,9 @@ export default function App() {
             Price Watch
           </h1>
           <p style={{ margin: '3px 0 0', fontSize: 12, color: P.muted }}>
-            {items.length === 0
+            {!tracked.data
+              ? (tracked.state === 'failed' ? "Can't reach the server" : 'Loading…')
+              : items.length === 0
               ? 'Nothing tracked yet'
               : `${items.length} product${items.length === 1 ? '' : 's'}`}
             {savings > 0 && (
@@ -234,7 +236,11 @@ export default function App() {
           </div>
         )}
 
-        {loading ? (
+        <LoadNotice
+          load={tracked} what="your products" color={P.amber}
+          missing="prices may have changed since"
+        />
+        {!tracked.data ? tracked.state !== 'failed' && (
           <p style={{ color: P.muted, fontSize: 13, padding: '30px 4px' }}>Loading…</p>
         ) : items.length === 0 ? (
           <div style={{

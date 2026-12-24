@@ -32,12 +32,4 @@ export function decodeCache<E, C>(raw: string | null): EventsCache<E, C> | null 
   }
 }
 
-/** "10 Oct, 14:05" in SAST, for the offline line. */
-export function savedAtLabel(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const ymd = d.toLocaleDateString('en-CA', { timeZone: 'Africa/Johannesburg' });
-  const hm = d.toLocaleTimeString('en-GB', { timeZone: 'Africa/Johannesburg', hour: '2-digit', minute: '2-digit', hour12: false });
-  return `${Number(ymd.slice(8))} ${months[Number(ymd.slice(5, 7)) - 1]}, ${hm}`;
-}
+export { savedAtLabel } from '@ecosystem/shared';

@@ -306,6 +306,16 @@ export function babyCard(
   };
 }
 
+/** The line under Today when something could not be read. Without it a hub
+ *  that cannot reach the server looks exactly like a quiet day. */
+export function missingLine(failed: string[], cards: number): string | null {
+  if (failed.length === 0) return null;
+  if (cards === 0 && failed.length > 2) return "Can't reach the server, so today's cards are missing. Still trying.";
+  const last = failed[failed.length - 1];
+  const list = failed.length === 1 ? last : `${failed.slice(0, -1).join(', ')} or ${last}`;
+  return `Couldn't check ${list}. Still trying.`;
+}
+
 /** The whole surface, in the order it reads. Cards with nothing to say return
  *  null and simply do not appear — a quiet day should be a short screen, not a
  *  wall of "nothing yet". */

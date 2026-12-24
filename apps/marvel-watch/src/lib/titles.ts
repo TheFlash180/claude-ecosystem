@@ -35,14 +35,15 @@ function fromDb(r: DbTitleRow): Title {
   };
 }
 
-export async function fetchTitles(): Promise<Title[]> {
+/** null when the read failed: an empty slate is something else. */
+export async function fetchTitles(): Promise<Title[] | null> {
   const client = sb();
-  if (!client) return [];
+  if (!client) return null;
   const { data, error } = await client
     .from('marvel_titles')
     .select('*')
     .order('release_date', { ascending: true, nullsFirst: false });
-  if (error || !data) return [];
+  if (error || !data) return null;
   return (data as DbTitleRow[]).map(fromDb);
 }
 
