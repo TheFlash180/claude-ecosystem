@@ -23,23 +23,25 @@ That shared project is a real coupling to be aware of:
 
 - **baby-logger owns the auth boundary.** Its `household_allowlist` table and
   the `on_auth_household_user_created` trigger on `auth.users` are what stop
-  strangers from signing up. Every app here that uses "any authenticated user"
-  RLS policies (baby-logger's tables) is only safe because that trigger
-  exists. Don't drop or weaken it without checking every app.
+  strangers from signing up. It also admits another app's logins, so signed in
+  does not mean "the household": household data is guarded by
+  `is_household_member()`, never by "any authenticated user". Don't drop or
+  weaken either without checking every app.
 - **baby-logger also owns the `profiles` table** (`id` uuid PK → `auth.users`,
   display name and owner key), filled by that same trigger.
 - The `ping` table only exists for the keep-alive cron.
 
 What each one is:
 
-- **dashboard** — the hub at the site root; a tile per app, including the external
-  one.
+- **dashboard** — the hub at the site root: what is near today, a tile per app,
+  and an optional 07:00 summary push.
 - **sport-watch** — F1 and rugby fixtures with push reminders and a calendar feed.
 - **marvel-watch** — Marvel release dates from TMDB, with reminders.
-- **meal-prep** — a recipe book: 61 recipes across lunch, dinner, sides, snacks
+- **meal-prep** — a recipe book: over 80 recipes across lunch, dinner, sides, snacks
   and puddings, each with a full method, a serving-size scaler, and a cook list
   that builds a shared shopping list. Filter chips narrow by meal, time and tag
-  (`high protein`). (It is no longer a weekly planner.)
+  (`high protein`). A Freezer tab covers batch cooking. (It is no longer a
+  weekly planner.)
 - **workout-plan** — a workout guide: routines to browse and 35 movements with
   demo photos and how-to text, plus bodyweight and parkrun tracking. The Plan
   tab runs multi-week programmes — Hero Cut (12 weeks, home or gym build of
@@ -47,9 +49,11 @@ What each one is:
   AMRAPs) — whose current week is derived from the start date. It still does
   not log individual sets; AMRAP scores are one number per session, the same
   shape as a parkrun time.
-- **baby-logger** — feeds, sleeps, nappies and weights, offline-first.
+- **baby-logger** — feeds, sleeps, nappies and weights, offline-first, with a
+  feed timer, a guide, a growth chart and feed-due pushes.
 - **glovebox** — vehicle documents, service and licence-renewal reminders.
-- **price-watch** — Takealot price tracking with drop alerts.
+- **price-watch** — one product compared across Takealot, Baby City, Checkers
+  and PnP, with drop alerts.
 
 Everything else is owned by exactly one in-repo app, which prefixes its tables
 with its own name. Each app's `supabase/` folder holds the **copy of record**
@@ -58,16 +62,17 @@ separately, so editing one does not change the running system:
 
 | App | Tables | Edge functions | pg_cron |
 |---|---|---|---|
-| sport-watch | `sport_*` | `sync-f1`, `send-sport-reminders`, `sport-calendar` | `sport-f1-sync`, `sport-push-reminders`, `sport-prune-reminders` |
+| sport-watch | `sport_*` | `sync-f1`, `sync-rugby`, `send-sport-reminders`, `sport-calendar` | `sport-f1-sync`, `sport-rugby-sync`, `sport-push-reminders`, `sport-prune-reminders` |
 | marvel-watch | `marvel_*` | `sync-marvel`, `send-marvel-reminders` | `marvel-tmdb-sync`, `marvel-push-reminders`, `marvel-prune-*` |
 | meal-prep | `mealprep_*` | `send-mealprep-reminder` | `mealprep-prep-reminder` |
 | workout-plan | `workout_*` | — | — |
-| baby-logger | `babies`, `*_events` | — | — |
+| baby-logger | `babies`, `*_events`, `profiles`, `household_allowlist`, `baby_push_subs` | `send-baby-feed-reminders` | `baby-feed-reminders` |
 | glovebox | `glovebox_*` | `send-glovebox-reminders` | `glovebox-reminders` |
-| price-watch | `pricewatch_*` | `sync-pricewatch`, `notify-pricewatch`, `search-pricewatch` | `pricewatch-sync`, `pricewatch-notify` |
+| price-watch | `pricewatch_*` | `sync-pricewatch`, `notify-pricewatch`, `search-pricewatch` | `pricewatch-sync`, `pricewatch-notify`, `pricewatch-match` |
+| dashboard (hub) | `dashboard_push_subs` | `send-morning-digest` | `dashboard-morning-digest` |
 
-The apps that predate accounts (everything except baby-logger)
-are **device-scoped, not user-scoped**: RLS is enabled with no policies at all,
+Most apps predate accounts. Except for baby-logger and Workout Plan's personal
+data, which need a household sign-in, they are **device-scoped, not user-scoped**: RLS is enabled with no policies at all,
 and every write goes through a `security definer` RPC that checks a SHA-256
 hash of a random token held in the device's localStorage. Shared world data
 (fixtures, titles, events) is public-read; nothing device-scoped is readable
@@ -160,7 +165,8 @@ The next push deploys it automatically at `/claude-ecosystem/chores/` and it sho
 
 ## Rules learned the hard way (carried over from the script ecosystem)
 
-- Every Supabase table gets an RLS policy **before** it gets data.
+- Every Supabase table gets RLS **before** it gets data, and only the policies it
+  needs: a device-scoped table has none on purpose.
 - The anon key is public by design; the URL and key in the frontend bundle are expected.
 - Keep-alive cron runs Mon + Thu so the free-tier project never pauses.
-- `npm run build` locally before pushing - it is identical to CI.
+- `npm test && npm run build` locally before pushing - it is what CI runs first.

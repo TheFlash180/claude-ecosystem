@@ -5,16 +5,15 @@ is free-tier: GitHub Pages for hosting, one shared Supabase project for data.
 
 ## Read this first: things that look like bugs and are not
 
-**Supabase's advisors report ~172 findings and essentially all of them are the
-design. Do not "fix" them.** As of 22 October 2026, recounted after Price
-Watch's multi-shop comparison added `pricewatch_links` and three definer RPCs.
-The `arcade_*` tables and RPCs in the list (4 RPCs, 3 no-policy tables) are
-not from this repo — they arrived in the shared database from elsewhere:
+**Supabase's advisors report ~199 findings and essentially all of them are the
+design. Do not "fix" them.** Counted on 24 December 2026. 54 of them are
+Pocket Arcade's `arcade_*` (18 RPCs, listed under both roles, and 18 tables)
+and one is Cre-Grow's `lesson_print.allowed_users`, neither from this repo:
 
 | Count | Lint | Why it is there |
 |---|---|---|
-| 147 | `anon_/authenticated_security_definer_function_executable` (71 + 76) | The definer RPCs **are** the write path. Revoking execute breaks every app. The list also names trigger functions (`handle_new_household_user`, `_sport_events_audit`, `sport_reminders_follow_event`) and Supabase's own `rls_auto_enable` event trigger — none of those can be called over REST. |
-| 24 | `rls_enabled_no_policy` | Device-scoped tables: no policy means no direct writes, which is the point. |
+| 157 | `anon_/authenticated_security_definer_function_executable` (68 + 89) | The definer RPCs **are** the write path. Revoking execute breaks every app. The list also names trigger functions (`handle_new_household_user`, `_sport_events_audit`, `sport_reminders_follow_event`) and Supabase's own `rls_auto_enable` event trigger — none of those can be called over REST. |
+| 41 | `rls_enabled_no_policy` | Device-scoped tables: no policy means no direct writes, which is the point. |
 | 1 | `auth_leaked_password_protection` | Supabase **Pro** feature. Not available on this plan; nothing to do. |
 
 **"Signed in" no longer means "the household".** The shared sign-up gate also
@@ -24,10 +23,7 @@ project), so since 23 November 2026 the household's own data is guarded by
 never by `auth.uid() is not null` or `using (true)`:
 `packages/shared/supabase/household_access.sql`, tested by
 `tooling/test-household-access.sh` on every pull request. Any new
-household-only table or RPC uses that helper. Applying it moved the advisor
-counts above a little (seven Workout Plan RPCs are no longer anon-executable;
-the helper itself is authenticated-executable by design): recount after the
-next schema change rather than chasing the difference.
+household-only table or RPC uses that helper.
 
 Security definer functions that only `service_role` may execute — the Vault
 getters (`get_*_vapid_private_key`, `get_tmdb_api_key`) and `cron_secret_ok` —
@@ -375,8 +371,7 @@ colour and "feed due" pushes**:
   `is_household_member()`; the API roles have no privilege on it, and it is
   in the volume guard (`supabase/push.sql`, tested with the colour column by
   `tooling/test-baby-logger.sh`). Its own VAPID keypair, in Vault as
-  `baby_vapid_private_key`. Those three RPCs add authenticated-executable
-  definer lints to the advisor count; that is expected.
+  `baby_vapid_private_key`.
 
 **One-tap feeds** (24 December 2026) exist because night feeds went unlogged:
 the person feeding is half asleep and the other one is not awake to ask.
@@ -580,7 +575,8 @@ each new table; `default_privileges.sql` (above) closed that. Tables
 `supabase_admin` creates keep Supabase's own defaults.
 
 Cron jobs in `schema.sql` are deliberately **not** applied by running the file —
-schedule them explicitly, once.
+schedule them explicitly, once. `cron-log-prune` belongs to no app: it keeps 30
+days of pg_cron's own run log (`packages/shared/supabase/cron_log_prune.sql`).
 
 ### Edge functions are cron-only, except two
 
