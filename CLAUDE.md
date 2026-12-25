@@ -414,7 +414,7 @@ the person feeding is half asleep and the other one is not awake to ask.
 Most are what they sound like. Two are not:
 
 - **Meal Prep** is a *recipe book*, not a planner. The weekly grid was used
-  twice in four months and is gone. 84 recipes across lunch / dinner / sides /
+  twice in four months and is gone. 83 recipes across lunch / dinner / sides /
   snacks / puddings, each with a full method, and a cook list that feeds a
   shared shopping list.
 
@@ -751,7 +751,7 @@ when writing or editing a step:
   where the quantity is not really a quantity. An ingredient with `"f": true`
   is exempt on its own — the oil you deep-fry in, the bag of charcoal.
 
-`apps/meal-prep/supabase/seed.sql` is a **real export of all 84 recipes** and
+`apps/meal-prep/supabase/seed.sql` is a **real export of all 83 recipes** and
 is the copy of record for the content. Regenerate it if you change recipes.
 **Check it by running it**, not only by checksum: until October 2026 it wrote
 the `scalable` booleans as bare `t` and `f`, so every row failed with
